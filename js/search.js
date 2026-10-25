@@ -14,6 +14,7 @@ export const search = {
   hits: [],
   current: -1,
   query: "",
+  _runId: 0, // A11：请求代次，旧查询不得写入结果
 
   init() {
     /* ---- 面板 ---- */
@@ -59,6 +60,19 @@ export const search = {
     });
 
     onViewer("zoomChange", () => search.redrawMarks());
+    // 页面文本层重建后重绘命中（首次跳到未渲染页也能显示命中）
+    onViewer("annotRedraw", (p) => {
+      if (search.hits.length) search.redrawPageMarks(p);
+    });
+  },
+
+  /** 切换文档/关闭面板时清理全部命中状态 */
+  reset() {
+    search._runId++;
+    search.hits = [];
+    search.current = -1;
+    search.query = "";
+    search.redrawMarks();
   },
 
   togglePanel() {
@@ -79,7 +93,13 @@ export const search = {
     search.redrawMarks();
   },
 
+  /**
+   * A11：代次保护的全文检索。
+   * 把每页的文本项拼成整页规范化文本并保留偏移映射，
+   * 跨文本项/跨换行的词组也能命中；命中带 {start,end,item,c} 供绘制。
+   */
   async run(query) {
+    const myRun = ++search._runId;
     search.query = (query || "").trim();
     search.hits = [];
     search.current = -1;
@@ -89,9 +109,10 @@ export const search = {
       return;
     }
     $("#search-count").textContent = "检索中…";
-    const q = search.query.toLowerCase();
+    const needle = search.query.toLowerCase();
 
     for (const p of viewer.pages) {
+      if (myRun !== search._runId) return; // 已有更新的查询接管
       if (!p.textContent) p.textContent = p.page.getTextContent();
       let tc;
       try {
@@ -99,18 +120,35 @@ export const search = {
       } catch {
         continue;
       }
+      if (myRun !== search._runId) return;
+
       const items = layoutTextItems(p, tc);
-      for (let i = 0; i < items.length; i++) {
-        const str = items[i].str.toLowerCase();
-        let from = 0;
-        let idx;
-        while ((idx = str.indexOf(q, from)) >= 0) {
-          search.hits.push({ page: p.index, item: i, c: idx });
-          from = idx + q.length;
+      const starts = [];
+      let off = 0;
+      for (const it of items) {
+        starts.push(off);
+        off += it.str.length;
+      }
+      const hay = items.map((it) => it.str).join("").toLowerCase();
+      let idx = hay.indexOf(needle);
+      while (idx >= 0 && search.hits.length <= 2000) {
+        // 命中覆盖的起始文本项（二分）
+        let lo = 0,
+          hi = starts.length - 1,
+          item = 0;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          if (starts[mid] <= idx) {
+            item = mid;
+            lo = mid + 1;
+          } else hi = mid - 1;
         }
+        search.hits.push({ page: p.index, item, c: idx - starts[item], start: idx, end: idx + needle.length });
+        idx = hay.indexOf(needle, idx + needle.length);
       }
       if (search.hits.length > 2000) break; // 防御：超长文档
     }
+    if (myRun !== search._runId) return;
     search.updateCount();
     search.redrawMarks();
     if (search.hits.length) search.go(1);
@@ -144,47 +182,66 @@ export const search = {
     area.scrollTo({ top: Math.max(0, target), behavior: "smooth" });
   },
 
+  /** 命中矩形：跨文本项的命中按各文本项拆成多段 */
   hitRects(p) {
     const out = [];
-    if (!p.textItems) return out;
+    if (!p.textItems || !p.textItems.length) return out;
     const W = p.el.clientWidth;
     const H = p.el.clientHeight;
-    const q = search.query.toLowerCase();
-    if (!q) return out;
+    if (!W || !H) return out;
+    // 当前页的偏移映射（与 run() 相同的规范化方式）
+    const starts = [];
+    let off = 0;
+    for (const it of p.textItems) {
+      starts.push(off);
+      off += it.str.length;
+    }
+    const pageLen = off;
     for (const hit of search.hits) {
       if (hit.page !== p.index) continue;
-      const it = p.textItems[hit.item];
-      if (!it || !it.str) continue;
-      const ratio = clamp(hit.c / it.str.length, 0, 1);
-      const wRatio = clamp(search.query.length / it.str.length, 0.01, 1);
-      out.push({
-        x: (it.x + it.w * ratio) / W,
-        y: it.y / H,
-        w: (it.w * wRatio) / W,
-        h: it.h / H,
-        current: search.hits[search.current] === hit,
-      });
+      const isCurrent = search.hits[search.current] === hit;
+      // 遍历命中覆盖到的文本项
+      for (let i = hit.item; i < p.textItems.length; i++) {
+        const s = starts[i];
+        const e = i + 1 < starts.length ? starts[i + 1] : pageLen;
+        if (s >= hit.end) break;
+        if (e <= hit.start) continue;
+        const it = p.textItems[i];
+        if (!it || !it.str) continue;
+        const ls = Math.max(hit.start - s, 0);
+        const le = Math.min(hit.end - s, it.str.length);
+        if (le <= ls) continue;
+        out.push({
+          x: (it.x + (it.w * ls) / it.str.length) / W,
+          y: it.y / H,
+          w: (it.w * (le - ls)) / it.str.length / W,
+          h: it.h / H,
+          current: isCurrent,
+        });
+      }
     }
     return out;
   },
 
   redrawMarks() {
-    for (const p of viewer.pages) {
-      if (!p.searchLayer) {
-        p.searchLayer = el("div", "");
-        p.searchLayer.style.cssText =
-          "position:absolute;inset:0;z-index:5;pointer-events:none;overflow:hidden";
-        p.el.appendChild(p.searchLayer);
-      }
-      const layer = p.searchLayer;
-      layer.innerHTML = "";
-      for (const r of search.hitRects(p)) {
-        const d = el("div", "");
-        d.style.cssText = `position:absolute;left:${r.x * 100}%;top:${r.y * 100}%;width:${r.w * 100}%;height:${r.h * 100}%;
-          background:${r.current ? "rgba(240,169,60,0.85)" : "rgba(240,185,92,0.45)"};border-radius:2px`;
-        if (r.current) d.style.outline = "1.5px solid rgba(200,130,20,0.9)";
-        layer.appendChild(d);
-      }
+    for (const p of viewer.pages) search.redrawPageMarks(p);
+  },
+
+  redrawPageMarks(p) {
+    if (!p.searchLayer) {
+      p.searchLayer = el("div", "");
+      p.searchLayer.style.cssText =
+        "position:absolute;inset:0;z-index:5;pointer-events:none;overflow:hidden";
+      p.el.appendChild(p.searchLayer);
+    }
+    const layer = p.searchLayer;
+    layer.innerHTML = "";
+    for (const r of search.hitRects(p)) {
+      const d = el("div", "");
+      d.style.cssText = `position:absolute;left:${r.x * 100}%;top:${r.y * 100}%;width:${r.w * 100}%;height:${r.h * 100}%;
+        background:${r.current ? "rgba(240,169,60,0.85)" : "rgba(240,185,92,0.45)"};border-radius:2px`;
+      if (r.current) d.style.outline = "1.5px solid rgba(200,130,20,0.9)";
+      layer.appendChild(d);
     }
   },
 
@@ -237,20 +294,28 @@ export const search = {
       search.hideSelToolbar();
       return;
     }
-    const pr = pageEl.getBoundingClientRect();
-    const rects = [...range.getClientRects()]
-      .filter((r) => r.width > 1.5 && r.height > 1.5)
-      .map((r) => ({
-        x: (r.left - pr.left) / pr.width,
-        y: (r.top - pr.top) / pr.height,
-        w: r.width / pr.width,
-        h: r.height / pr.height,
-      }));
-    if (!rects.length) {
+    // A12：按矩形中点归属页分组——连续视图两页同露、跨页选区不得全算到当前页
+    const groups = new Map();
+    for (const r of range.getClientRects()) {
+      if (r.width <= 1.5 || r.height <= 1.5) continue;
+      const owner =
+        viewer.pageAtPoint(r.left + r.width / 2, r.top + r.height / 2) ||
+        viewer.pages[+pageEl.dataset.page - 1];
+      if (!owner) continue;
+      const or = owner.el.getBoundingClientRect();
+      if (!groups.has(owner.index)) groups.set(owner.index, { owner, rects: [] });
+      groups.get(owner.index).rects.push({
+        x: (r.left - or.left) / or.width,
+        y: (r.top - or.top) / or.height,
+        w: r.width / or.width,
+        h: r.height / or.height,
+      });
+    }
+    if (!groups.size) {
       search.hideSelToolbar();
       return;
     }
-    const merged = mergeRects(rects);
+    const mergedGroups = [...groups.values()].map((g) => ({ page: g.owner.index, rects: mergeRects(g.rects) }));
     const text = sel.toString();
 
     const tb = $("#sel-toolbar");
@@ -278,18 +343,26 @@ export const search = {
     HL_COLORS.forEach((c, i) => {
       addBtn(`<span class="st-hl" style="background:${c}"></span>`, "高亮", () => {
         search._lastHlColor = i;
-        const hl = annot.addHighlight(merged, i, text);
+        let first = null;
+        for (const g of mergedGroups) {
+          const hl = annot.addHighlight(g.rects, i, text, g.page);
+          if (!first) first = hl;
+        }
         search.hideSelToolbar();
         getSelection()?.removeAllRanges();
-        if (hl) toast("已添加高亮（Ctrl+Z 可撤销）", { type: "success" });
+        if (first) toast("已添加高亮（Ctrl+Z 可撤销）", { type: "success" });
       });
     });
     tb.appendChild(el("span", "st-sep"));
     addBtn(icon("mic", { size: 15 }) + "<span>语音</span>", "语音笔记", async () => {
-      const hl = annot.addHighlight(merged, search._lastHlColor ?? 0, text);
+      let first = null;
+      for (const g of mergedGroups) {
+        const hl = annot.addHighlight(g.rects, search._lastHlColor ?? 0, text, g.page);
+        if (!first) first = hl;
+      }
       search.hideSelToolbar();
       getSelection()?.removeAllRanges();
-      if (hl) annot.startVoiceNote({ highlightId: hl.id });
+      if (first) annot.startVoiceNote({ highlightId: first.id });
     });
 
     tb.hidden = false;
@@ -301,7 +374,7 @@ export const search = {
     if (y < 8) y = first.bottom + 8;
     tb.style.left = x + "px";
     tb.style.top = y + "px";
-    search._selRects = merged;
+    search._selRects = mergedGroups[0]?.rects || [];
   },
 
   hideSelToolbar() {

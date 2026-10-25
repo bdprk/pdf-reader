@@ -11,9 +11,11 @@ const DPR = Math.min(window.devicePixelRatio || 1, 2);
 const ZOOM_MIN = 0.2;
 const ZOOM_MAX = 4;
 const PAGE_GAP = 20;
-const PAD_TOP = 76;
-const PAD_BOTTOM = 84;
+const PAD_TOP = 24; // 顶栏已停靠为布局行，滚动区不含工具栏高度
+const PAD_BOTTOM = 96;
 const PAD_X = 28;
+const RENDER_BUDGET_BYTES = 160 * 1024 * 1024; // A06：PDF 画布像素总预算（bytes = w*h*4）
+const MAX_PAGE_PIXELS = 16_000_000; // A06：单页画布像素上限（超大缩放下降低内部分辨率）
 
 /* ---- 事件发射器（模块间解耦） ---- */
 const _listeners = { pageChange: [], zoomChange: [], ready: [], annotRedraw: [] };
@@ -79,17 +81,35 @@ export const viewer = {
   _pagesEl: null,
   _io: null,
   _renderSeq: 0,
+  _openGen: 0, // 文档代次：旧文档的异步任务不得影响新文档
+  _loadingTask: null,
+  _memBytes: 0,
 
   /* ================= 生命周期 ================= */
 
   async open(bytes) {
+    const openGen = ++viewer._openGen;
+    // A08：打开新文档前完整结束旧文档生命周期（取消渲染 → 销毁加载任务）
+    await viewer.close();
+
     const loadingTask = pdfjsLib.getDocument({
       data: bytes,
       cMapUrl: "vendor/pdfjs/cmaps/",
       standardFontDataUrl: "vendor/pdfjs/standard_fonts/",
       iccUrl: "vendor/pdfjs/iccs/",
     });
-    const doc = await loadingTask.promise;
+    viewer._loadingTask = loadingTask;
+    let doc;
+    try {
+      doc = await loadingTask.promise;
+    } catch (e) {
+      if (openGen !== viewer._openGen) return; // 被更新的一次 open 取代：静默退出
+      throw e;
+    }
+    if (openGen !== viewer._openGen) {
+      // 期间又有一次 open：放弃本次结果（close 已清理）
+      return;
+    }
     viewer.doc = doc;
     viewer.totalPages = doc.numPages;
 
@@ -110,8 +130,15 @@ export const viewer = {
     viewer._pagesEl.innerHTML = "";
     viewer.pages = [];
 
+    // 并行取得所有页代理（解析不渲染），缩短首屏可布局时间
+    const proxies = await Promise.all(
+      Array.from({ length: doc.numPages }, (_, k) => doc.getPage(k + 1).catch(() => null))
+    );
+    if (openGen !== viewer._openGen) return;
+
     for (let i = 1; i <= doc.numPages; i++) {
-      const page = await doc.getPage(i);
+      const page = proxies[i - 1];
+      if (!page) continue;
       const baseVp = page.getViewport({ scale: 1, rotation: viewer.rotation });
 
       const wrap = document.createElement("div");
@@ -148,26 +175,52 @@ export const viewer = {
         textContent: null,
         textItems: [],
         renderTask: null,
+        renderToken: 0,
+        _canvasBytes: 0,
       });
     }
 
     viewer._setupObserver();
-    viewer.applyLayout();
+    viewer.applyLayout(); // 阅读区可见且有尺寸时才会真正调度渲染（A05）
     emit("ready");
   },
 
-  close() {
-    if (viewer._io) {
-      viewer._io.disconnect();
+  /** 关闭当前文档：取消渲染任务并销毁 PDF 加载任务（A08） */
+  async close() {
+    const io = viewer._io;
+    if (io) {
+      io.disconnect();
       viewer._io = null;
     }
+    // 等待进行中的渲染退出，避免销毁 worker 时任务悬挂
+    const tasks = viewer.pages.map((p) => p.renderTask).filter(Boolean);
+    for (const t of tasks) {
+      try {
+        t.cancel();
+      } catch {
+        /* 已完成 */
+      }
+    }
+    await Promise.allSettled(tasks.map((t) => t.promise.catch(() => {})));
+
+    const lt = viewer._loadingTask;
+    viewer._loadingTask = null;
     viewer.doc = null;
     viewer.pages = [];
     viewer.totalPages = 0;
     viewer.outline = null;
     viewer.meta = null;
     viewer.title = "";
+    viewer._memBytes = 0;
     if (viewer._pagesEl) viewer._pagesEl.innerHTML = "";
+    // 本项目 PDF.js 6.4.299：公共销毁入口是 loadingTask.destroy()
+    if (lt) {
+      try {
+        await lt.destroy();
+      } catch {
+        /* 重复销毁或已销毁 */
+      }
+    }
   },
 
   _setupObserver() {
@@ -276,6 +329,8 @@ export const viewer = {
 
   _renderVisible(force = false) {
     const area = $("#scroll-area");
+    // A05：容器不可测量（隐藏/未布局）时禁止调度渲染
+    if (!area || !area.clientWidth || !area.clientHeight) return;
     const top = area.scrollTop - 800;
     const bottom = area.scrollTop + area.clientHeight + 800;
     for (const p of viewer.pages) {
@@ -288,19 +343,36 @@ export const viewer = {
   async renderPage(p, force = false) {
     const key = `${viewer.scale.toFixed(4)}|${viewer.rotation}`;
     if (!force && p.renderedKey === key) return;
-    p.renderedKey = key;
+    // A05：页面不可测量（如隐藏容器内、单页模式下 display:none）时不调度
+    if (!p.el.offsetWidth || !p.el.offsetHeight) return;
 
+    // A07：每页任务令牌——旧任务的收尾不得影响新任务状态
+    const myToken = ++p.renderToken;
+
+    // A07：取消旧任务并等它真正退出，再复用画布
     if (p.renderTask) {
+      const old = p.renderTask;
       try {
-        p.renderTask.cancel();
+        old.cancel();
       } catch {
         /* 已完成 */
       }
+      try {
+        await old.promise;
+      } catch {
+        /* RenderingCancelledException */
+      }
+      if (p.renderToken !== myToken) return; // 期间又有新任务接管
       p.renderTask = null;
     }
 
-    const seq = ++viewer._renderSeq;
-    const vp = p.page.getViewport({ scale: viewer.scale * DPR, rotation: viewer.rotation });
+    // A06：超大缩放下限制单页画布像素（CSS 尺寸不变，内部分辨率封顶）
+    let renderScale = viewer.scale * DPR;
+    const baseArea = p.baseVp.width * p.baseVp.height;
+    if (baseArea * renderScale * renderScale > MAX_PAGE_PIXELS) {
+      renderScale = Math.sqrt(MAX_PAGE_PIXELS / baseArea);
+    }
+    const vp = p.page.getViewport({ scale: renderScale, rotation: viewer.rotation });
     // 必须先按视口尺寸设置画布，再渲染
     p.canvas.width = vp.width;
     p.canvas.height = vp.height;
@@ -315,17 +387,66 @@ export const viewer = {
       });
       p.renderTask = task;
       await task.promise;
+      if (p.renderToken !== myToken) return; // 已被更新的任务取代
+      p.renderedKey = key; // A07：只有成功才记为已渲染
+      viewer._registerMem(p, vp);
+      viewer._evictFar();
     } catch (e) {
       if (e && e.name !== "RenderingCancelledException") {
         console.warn("render page", p.index, e);
       }
+      if (p.renderToken !== myToken) return;
     } finally {
-      p.el.classList.remove("rendering");
-      p.renderTask = null;
+      if (p.renderToken === myToken) {
+        p.el.classList.remove("rendering");
+        p.renderTask = null;
+      }
     }
 
     viewer._buildTextLayer(p);
     emit("annotRedraw", p);
+  },
+
+  /* ================= 内存预算（A06） ================= */
+
+  _registerMem(p, vp) {
+    viewer._memBytes -= p._canvasBytes || 0;
+    p._canvasBytes = vp.width * vp.height * 4;
+    viewer._memBytes += p._canvasBytes;
+  },
+
+  _releaseCanvas(p) {
+    if (p.renderTask) return; // 渲染中的页不回收
+    if (!p._canvasBytes) return;
+    p.canvas.width = 0;
+    p.canvas.height = 0;
+    viewer._memBytes -= p._canvasBytes;
+    p._canvasBytes = 0;
+    p.renderedKey = "";
+    p.textLayer.innerHTML = ""; // 离屏页释放文本层 DOM（重渲染时重建）
+  },
+
+  /** 超预算时从离屏最远的页开始回收位图（可见窗口±一屏内不回收） */
+  _evictFar() {
+    if (viewer._memBytes <= RENDER_BUDGET_BYTES) return;
+    const area = $("#scroll-area");
+    if (!area) return;
+    const visTop = area.scrollTop - area.clientHeight;
+    const visBottom = area.scrollTop + area.clientHeight * 2;
+    const cands = viewer.pages
+      .filter((p) => p._canvasBytes > 0)
+      .map((p) => {
+        const t = p.el.offsetTop;
+        const b = t + p.el.offsetHeight;
+        const d = b < visTop ? visTop - b : t > visBottom ? t - visBottom : 0;
+        return { p, d };
+      })
+      .filter((x) => x.d > 0)
+      .sort((a, b) => b.d - a.d);
+    for (const { p } of cands) {
+      if (viewer._memBytes <= RENDER_BUDGET_BYTES) break;
+      viewer._releaseCanvas(p);
+    }
   },
 
   _buildTextLayer(p) {
@@ -333,8 +454,9 @@ export const viewer = {
     if (!p.textContent) {
       p.textContent = p.page.getTextContent();
     }
+    const token = p.renderToken;
     Promise.resolve(p.textContent).then((tc) => {
-      if (!tc) return;
+      if (!tc || p.renderToken !== token || !viewer.pages.includes(p)) return;
       const layer = p.textLayer;
       layer.innerHTML = "";
       const items = layoutTextItems(p, tc);
@@ -384,6 +506,7 @@ export const viewer = {
 
   _updateCurrentPage() {
     const area = $("#scroll-area");
+    if (!viewer.pages.length) return;
     const mid = area.scrollTop + area.clientHeight * 0.32;
     let cur = 1;
     for (const p of viewer.pages) {
@@ -393,9 +516,7 @@ export const viewer = {
     if (viewer.viewMode === "single") cur = viewer.currentPage;
     if (cur !== viewer.currentPage) {
       viewer.currentPage = cur;
-      emit("pageChange", cur);
-    } else {
-      emit("pageChange", cur);
+      emit("pageChange", cur); // A15：同页不再重复发射
     }
   },
 

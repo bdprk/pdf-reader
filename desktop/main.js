@@ -4,13 +4,14 @@
    - 支持 PDF 文件关联（双击 .pdf 用本应用打开）
 */
 
-const { app, BrowserWindow, session, ipcMain } = require("electron");
+const { app, BrowserWindow, session, ipcMain, dialog } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const http = require("node:http");
 
 const PORT = 8787;
 const ROOT = path.join(__dirname, "..");
+const TRUSTED_ORIGIN = `http://127.0.0.1:${PORT}`;
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -63,14 +64,31 @@ function startServer() {
     });
     server.on("error", (err) => {
       if (err.code === "EADDRINUSE") {
-        // 已有实例（或网页版服务器）在服务，直接复用
-        resolve(false);
+        // A18：端口被占用时必须识别现有服务确为本应用（同源前端），否则视为不可用
+        verifyExistingService().then((ok) => resolve(ok));
       } else {
         console.error("server error:", err);
         resolve(false);
       }
     });
     server.listen(PORT, "127.0.0.1", () => resolve(true));
+  });
+}
+
+/* 探测 127.0.0.1:PORT 是否在服务本应用前端（首页 HTML 含应用标识） */
+function verifyExistingService() {
+  return new Promise((resolve) => {
+    const req = http.get(`${TRUSTED_ORIGIN}/`, { timeout: 3000 }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (c) => (body += c.length < 65536 ? c : ""));
+      res.on("end", () => resolve(res.statusCode === 200 && body.includes("PDF 阅读器")));
+    });
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.on("error", () => resolve(false));
   });
 }
 
@@ -95,7 +113,13 @@ function createWindow() {
   });
 
   mainWindow.once("ready-to-show", () => mainWindow.show());
-  mainWindow.loadURL(`http://127.0.0.1:${PORT}/`);
+  mainWindow.loadURL(`${TRUSTED_ORIGIN}/`);
+
+  // A18：只允许加载本应用前端；禁止 window.open 与任意导航
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  mainWindow.webContents.on("will-navigate", (e, url) => {
+    if (!url.startsWith(TRUSTED_ORIGIN)) e.preventDefault();
+  });
 
   mainWindow.on("closed", () => {
     mainWindow = null;
@@ -103,8 +127,26 @@ function createWindow() {
 }
 
 /* ---------- PDF 文件读取（渲染器通过 IPC 调用） ---------- */
-ipcMain.handle("read-pdf", async (_e, filePath) => {
-  const stat = fs.statSync(filePath);
+ipcMain.handle("read-pdf", async (e, filePath) => {
+  // A18：校验调用来源与参数范围——只接受本应用前端对用户选择的 .pdf 的读取
+  const senderUrl = (() => {
+    try {
+      return e.senderFrame?.url || "";
+    } catch {
+      return "";
+    }
+  })();
+  if (!senderUrl.startsWith(TRUSTED_ORIGIN)) throw new Error("untrusted sender");
+  if (typeof filePath !== "string" || !path.isAbsolute(filePath) || !/\.pdf$/i.test(filePath)) {
+    throw new Error("invalid path");
+  }
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    throw new Error("file not readable");
+  }
+  if (!stat.isFile()) throw new Error("not a file");
   const data = fs.readFileSync(filePath);
   return {
     name: path.basename(filePath),
@@ -145,7 +187,16 @@ if (!app.requestSingleInstanceLock()) {
       cb(allow);
     });
 
-    await startServer();
+    const serverReady = await startServer();
+    if (!serverReady) {
+      // A18：端口被陌生服务占用——不得把用户数据暴露给不可信页面，明确失败退出
+      dialog.showErrorBox(
+        "PDF 阅读器",
+        `本地服务端口 ${PORT} 已被其他程序占用，且无法确认它是本应用的服务。\n为保护本机数据，应用将退出。请关闭占用 ${PORT} 端口的程序后重试。`
+      );
+      app.quit();
+      return;
+    }
     createWindow();
 
     // 启动时携带的 PDF 参数（文件关联 / 双击打开）

@@ -43,7 +43,7 @@
           <path d="M13.5 3v5H19"/><path d="M9 13.5h6M9 17h6"/>
         </svg>
         <h2>把 PDF 拖到这里</h2>
-        <p>文件与批注只保存在本机浏览器存储中，不上传、不修改原文件；<br>「保存副本」会另存为一个带批注的新文件。</p>
+        <p>文件与批注只保存在本机浏览器存储中，不上传、不修改原文件；<br>「保存副本」会另存为带批注图形与笔记文字（标准批注 + 笔记附页）的新文件。</p>
         <div class="hero-actions">
           <button id="open-btn-home" class="btn primary">选择文件</button>
           <button id="sample-btn" class="btn ghost">打开示例论文</button>
@@ -60,11 +60,13 @@
 
   <!-- ================= 阅读器 ================= -->
   <section id="reader" hidden>
-    <!-- 顶部悬浮操作栏 -->
+    <!-- 顶部工具栏：默认停靠为独立布局行，不覆盖正文（A09） -->
     <header id="topbar">
       <div class="tb-group">
         <button id="btn-home" class="icon-btn" title="首页 (H)" data-icon="home"></button>
         <button id="btn-open" class="icon-btn" title="打开文件 (Ctrl+O)" data-icon="folder"></button>
+        <button id="btn-sidebar" class="icon-btn" title="侧栏 (S)" data-icon="panel"></button>
+        <button id="btn-notes" class="icon-btn" title="笔记旁注栏 (N)" data-icon="note"></button>
       </div>
       <span id="doc-title" class="doc-title"></span>
       <div class="tb-group">
@@ -85,73 +87,93 @@
       <button id="btn-save-copy" class="btn primary sm" title="保存批注副本 (Ctrl+S)">保存副本</button>
       <button id="btn-more" class="icon-btn" title="更多" data-icon="more"></button>
       <button class="icon-btn js-theme-btn" title="切换主题 (D)"></button>
-      <button id="btn-sidebar" class="icon-btn" title="侧栏 (S)" data-icon="panel"></button>
+      <button id="btn-topbar-collapse" class="icon-btn" title="专注阅读：收起工具栏 (T)" data-icon="chevUp"></button>
     </header>
 
-    <!-- 侧栏 -->
-    <aside id="sidebar" class="closed">
-      <div class="side-tabs">
-        <button class="side-tab active" data-tab="thumbs">缩略图</button>
-        <button class="side-tab" data-tab="outline">目录</button>
-        <button class="side-tab" data-tab="marks">书签</button>
-      </div>
-      <div class="side-body">
-        <div id="tab-thumbs" class="tab-pane"></div>
-        <div id="tab-outline" class="tab-pane" hidden></div>
-        <div id="tab-marks" class="tab-pane" hidden></div>
-      </div>
-    </aside>
-
-    <!-- 页面滚动区 -->
-    <div id="scroll-area"><div id="pages"></div></div>
-
-    <!-- 批注工具盘 -->
-    <div id="annot-bar" hidden>
-      <div class="ab-row">
-        <span class="ab-label">工具</span>
-        <button class="tool-btn" data-tool="select" title="选择 / 阅读" data-icon="cursor"></button>
-        <button class="tool-btn" data-tool="pen" title="画笔（右键长按也可画）" data-icon="pen"></button>
-        <button class="tool-btn" data-tool="marker" title="荧光笔" data-icon="marker"></button>
-        <button class="tool-btn" data-tool="eraser" title="橡皮擦" data-icon="eraser"></button>
-      </div>
-      <div class="ab-row" data-row="colors"></div>
-      <div class="ab-row" data-row="sizes"></div>
-      <div class="ab-row">
-        <span class="ab-label">操作</span>
-        <button class="tool-btn" data-act="undo" title="撤销 (Ctrl+Z)" data-icon="undo"></button>
-        <button class="tool-btn" data-act="clear" title="清除本页批注" data-icon="trash"></button>
-        <button class="tool-btn" data-act="hide" title="隐藏 / 显示全部批注" data-icon="eye"></button>
-        <button class="tool-btn" data-act="close" title="收起工具盘" data-icon="x" style="margin-left:auto"></button>
-      </div>
-      <div class="ab-hint">按住<kbd>右键</kbd>随时开画，松开成笔；批注自动保存在本机。</div>
-    </div>
-
-    <!-- 搜索面板 -->
-    <div id="search-panel" hidden>
-      <div class="sp-input-row">
-        <div class="sp-input-wrap">
-          <span data-icon="search" data-size="15" style="display:inline-flex;color:var(--text-tertiary)"></span>
-          <input id="search-input" type="text" placeholder="全文查找，也可语音输入…" autocomplete="off" />
-          <button id="search-mic" class="icon-btn sm" title="语音搜索" data-icon="mic"></button>
+    <!-- 阅读主体（侧栏 / 正文 / 旁注栏 / 浮层的定位容器） -->
+    <div id="reader-body">
+      <!-- 侧栏 -->
+      <aside id="sidebar" class="closed">
+        <div class="side-tabs">
+          <button class="side-tab active" data-tab="thumbs">缩略图</button>
+          <button class="side-tab" data-tab="outline">目录</button>
+          <button class="side-tab" data-tab="marks">书签</button>
         </div>
-        <span id="search-count" class="sp-count"></span>
+        <div class="side-body">
+          <div id="tab-thumbs" class="tab-pane"></div>
+          <div id="tab-outline" class="tab-pane" hidden></div>
+          <div id="tab-marks" class="tab-pane" hidden></div>
+        </div>
+      </aside>
+
+      <!-- 页面滚动区 -->
+      <div id="scroll-area"><div id="pages"></div></div>
+
+      <!-- 右侧文字旁注栏（A10） -->
+      <aside id="notes-panel" class="closed">
+        <div class="np2-head">
+          <span class="np2-title">笔记旁注</span>
+          <span id="notes-count" class="sp-count"></span>
+          <button id="notes-close" class="icon-btn sm" title="收起旁注栏" data-icon="x"></button>
+        </div>
+        <div class="np2-filter">
+          <input id="notes-filter" type="text" placeholder="筛选笔记（文字或页码）…" autocomplete="off" />
+        </div>
+        <div id="notes-list" class="np2-list"></div>
+      </aside>
+
+      <!-- 批注工具盘 -->
+      <div id="annot-bar" hidden>
+        <div class="ab-row">
+          <span class="ab-label">工具</span>
+          <button class="tool-btn" data-tool="select" title="选择 / 阅读" data-icon="cursor"></button>
+          <button class="tool-btn" data-tool="pen" title="画笔（右键长按也可画）" data-icon="pen"></button>
+          <button class="tool-btn" data-tool="marker" title="荧光笔" data-icon="marker"></button>
+          <button class="tool-btn" data-tool="eraser" title="橡皮擦" data-icon="eraser"></button>
+        </div>
+        <div class="ab-row" data-row="colors"></div>
+        <div class="ab-row" data-row="sizes"></div>
+        <div class="ab-row">
+          <span class="ab-label">操作</span>
+          <button class="tool-btn" data-act="undo" title="撤销 (Ctrl+Z)" data-icon="undo"></button>
+          <button class="tool-btn" data-act="clear" title="清除本页批注" data-icon="trash"></button>
+          <button class="tool-btn" data-act="hide" title="隐藏 / 显示全部批注" data-icon="eye"></button>
+          <button class="tool-btn" data-act="close" title="收起工具盘" data-icon="x" style="margin-left:auto"></button>
+        </div>
+        <div class="ab-hint">按住<kbd>右键</kbd>随时开画，松开成笔；批注自动保存在本机。</div>
       </div>
-      <div class="sp-row2">
-        <span class="sp-count">Enter 下一个 · Shift+Enter 上一个</span>
-        <div class="sp-nav">
-          <button id="search-prev" class="icon-btn sm" title="上一个" data-icon="chevUp"></button>
-          <button id="search-next" class="icon-btn sm" title="下一个" data-icon="chevDown"></button>
-          <button id="search-close" class="icon-btn sm" title="关闭 (Esc)" data-icon="x"></button>
+
+      <!-- 搜索面板 -->
+      <div id="search-panel" hidden>
+        <div class="sp-input-row">
+          <div class="sp-input-wrap">
+            <span data-icon="search" data-size="15" style="display:inline-flex;color:var(--text-tertiary)"></span>
+            <input id="search-input" type="text" placeholder="全文查找，也可语音输入…" autocomplete="off" />
+            <button id="search-mic" class="icon-btn sm" title="语音搜索" data-icon="mic"></button>
+          </div>
+          <span id="search-count" class="sp-count"></span>
+        </div>
+        <div class="sp-row2">
+          <span class="sp-count">Enter 下一个 · Shift+Enter 上一个</span>
+          <div class="sp-nav">
+            <button id="search-prev" class="icon-btn sm" title="上一个" data-icon="chevUp"></button>
+            <button id="search-next" class="icon-btn sm" title="下一个" data-icon="chevDown"></button>
+            <button id="search-close" class="icon-btn sm" title="关闭 (Esc)" data-icon="x"></button>
+          </div>
         </div>
       </div>
-    </div>
 
-    <!-- 状态胶囊 -->
-    <div id="status-pill">
-      <input id="page-input" type="number" min="1" value="1" title="跳转到页码" />
-      <span>/</span>
-      <span id="page-total">1</span>
-      <div class="progress"><i id="progress-fill"></i></div>
+      <!-- 状态胶囊 -->
+      <div id="status-pill">
+        <input id="page-input" type="number" min="1" value="1" title="跳转到页码" />
+        <span>/</span>
+        <span id="page-total">1</span>
+        <div class="progress"><i id="progress-fill"></i></div>
+      </div>
+
+      <!-- 顶栏热区与召回把手（自动隐藏 / 专注模式） -->
+      <div id="topbar-hotzone"></div>
+      <button id="topbar-recall" hidden title="显示工具栏 (T)"></button>
     </div>
 
     <!-- 选区工具条（动态填充） -->

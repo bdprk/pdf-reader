@@ -366,27 +366,84 @@ textarea {
 #reader {
   position: fixed;
   inset: 0;
+  display: flex;
+  flex-direction: column;
   background: var(--surface-desk);
 }
 
-/* ---------- 顶部悬浮操作栏 ---------- */
+/* ---------- 顶部工具栏（A09：默认停靠为独立布局行，不覆盖正文） ---------- */
 #topbar {
-  position: absolute;
-  top: var(--sp-3);
-  left: 50%;
-  transform: translateX(-50%);
+  position: relative;
   z-index: 40;
   display: flex;
   align-items: center;
   gap: var(--sp-1);
   height: 52px;
-  padding: 0 var(--sp-2);
+  flex: none;
+  padding: 0 var(--sp-3);
+  background: var(--surface-overlay);
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+#topbar::-webkit-scrollbar {
+  display: none;
+}
+/* 专注/自动隐藏模式：整行移出布局，正文占满 */
+#reader.topbar-hidden #topbar {
+  display: none;
+}
+
+/* 阅读主体：侧栏 / 正文 / 旁注栏 / 浮层的定位容器 */
+#reader-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+/* 自动隐藏热区与召回把手 */
+#topbar-hotzone {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 14px;
+  z-index: 45;
+}
+#reader:not([data-topbar="autohide"]) #topbar-hotzone {
+  display: none;
+}
+#topbar-recall {
+  position: absolute;
+  top: var(--sp-2);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 44;
+  width: 44px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background: var(--surface-overlay);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-container);
-  box-shadow: var(--elev-overlay);
-  max-width: calc(100vw - 24px);
-  animation: dock-in var(--dur-slow) var(--ease-standard) both;
+  border-radius: var(--radius-pill);
+  box-shadow: var(--elev-raised);
+  color: var(--text-secondary);
+  opacity: 0.55;
+  transition: opacity var(--dur-fast) var(--ease-standard);
+}
+#topbar-recall:hover {
+  opacity: 1;
+  color: var(--text-primary);
+}
+#topbar-recall::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  -webkit-mask: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2"><path d="M6 9.5l6 6 6-6"/></svg>') center / contain no-repeat;
+  mask: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2"><path d="M6 9.5l6 6 6-6"/></svg>') center / contain no-repeat;
 }
 
 .tb-group {
@@ -403,13 +460,16 @@ textarea {
 }
 
 .doc-title {
-  max-width: 220px;
+  flex: 1;
+  min-width: 0;
+  max-width: 320px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--text-xs);
   color: var(--text-secondary);
   padding: 0 var(--sp-2);
+  text-align: center;
 }
 
 .zoom-label {
@@ -432,7 +492,7 @@ textarea {
 /* ---------- 侧栏 ---------- */
 #sidebar {
   position: absolute;
-  top: calc(var(--sp-3) + 52px + var(--sp-3));
+  top: var(--sp-3);
   left: var(--sp-3);
   bottom: calc(var(--sp-3) + 56px + var(--sp-3));
   width: 232px;
@@ -582,8 +642,7 @@ textarea {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: calc(var(--sp-3) + 52px + var(--sp-6)) var(--sp-6)
-    calc(var(--sp-3) + 56px + var(--sp-6));
+  padding: var(--sp-6) var(--sp-6) calc(var(--sp-3) + 56px + var(--sp-6));
   min-height: 100%;
 }
 
@@ -657,40 +716,32 @@ textarea {
   cursor: crosshair;
 }
 
-/* 笔记 pin */
+/* 笔记锚点（A10：正文只保留小圆点，文字在右侧旁注栏） */
 .note-pin {
   position: absolute;
   z-index: 4;
   display: flex;
   align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 9px 0 7px;
-  max-width: 180px;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
   background: var(--surface-overlay);
   border: 1px solid var(--accent-subtle-border);
   border-radius: var(--radius-pill);
   box-shadow: var(--elev-overlay);
   color: var(--accent-text);
-  font-size: 11px;
   transform: translate(-50%, -50%);
   cursor: pointer;
   animation: pin-in var(--dur-base) var(--ease-standard) both;
-  transition: border-color var(--dur-fast) var(--ease-standard);
+  transition: border-color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard);
 }
 .note-pin:hover {
   border-color: var(--accent-solid);
+  transform: translate(-50%, -50%) scale(1.12);
 }
 .note-pin svg {
-  width: 13px;
-  height: 13px;
-  flex: none;
-}
-.note-pin .np-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-secondary);
+  width: 12px;
+  height: 12px;
 }
 
 /* ---------- 状态胶囊 ---------- */
@@ -748,35 +799,139 @@ textarea {
   transition: width var(--dur-base) var(--ease-standard);
 }
 
-/* 侧栏开关（浮动小按钮） */
-#btn-sidebar {
-  position: absolute;
-  left: var(--sp-3);
-  top: calc(var(--sp-3) + 52px + var(--sp-2));
-  z-index: 25;
-  background: var(--surface-overlay);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-control);
-  box-shadow: var(--elev-raised);
-  width: var(--control-sm);
-  height: var(--control-sm);
-}
-#btn-sidebar svg {
-  width: var(--icon-sm);
-  height: var(--icon-sm);
-}
+/* 侧栏开关已并入顶栏正常流（A09：修复把手定位在顶栏坐标系里的错误偏移） */
 #btn-sidebar.active {
   background: var(--accent-subtle);
   color: var(--accent-text);
 }
-/* 侧栏展开时：开关变为侧栏右缘的把手，工具盘右移避让 */
-#reader.side-open #btn-sidebar {
-  left: calc(232px + var(--sp-3) + 2px);
-  top: 50%;
-  transform: translateY(-50%);
-}
+/* 侧栏展开时工具盘右移避让 */
 #reader.side-open #annot-bar {
   left: calc(232px + var(--sp-3) + var(--sp-3));
+}
+
+/* ---------- 右侧文字旁注栏（A10） ---------- */
+#notes-panel {
+  position: absolute;
+  top: var(--sp-3);
+  right: var(--sp-3);
+  bottom: calc(var(--sp-3) + 56px + var(--sp-3));
+  width: 320px;
+  min-width: 260px;
+  max-width: 520px;
+  resize: horizontal;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-overlay);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-container);
+  box-shadow: var(--elev-overlay);
+  z-index: 30;
+  overflow: hidden;
+  transition:
+    transform var(--dur-base) var(--ease-standard),
+    opacity var(--dur-base) var(--ease-standard);
+}
+#notes-panel.closed {
+  transform: translateX(calc(100% + 16px));
+  opacity: 0;
+  pointer-events: none;
+}
+.np2-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--border-subtle);
+  flex: none;
+}
+.np2-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.np2-filter {
+  padding: var(--sp-2) var(--sp-3) 0;
+  flex: none;
+}
+#notes-filter {
+  width: 100%;
+  height: var(--control-sm);
+  padding: 0 var(--sp-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
+  font-size: var(--text-xs);
+  outline: none;
+  transition: border-color var(--dur-fast) var(--ease-standard);
+}
+#notes-filter:focus {
+  border-color: var(--accent-solid);
+}
+.np2-list {
+  flex: 1;
+  overflow: auto;
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.note-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
+  padding: var(--sp-2) var(--sp-3);
+}
+.note-card.flash {
+  border-color: var(--accent-solid);
+  box-shadow: 0 0 0 3px var(--accent-subtle);
+}
+.nc-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+}
+.nc-page {
+  color: var(--text-primary);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.nc-time {
+  font-variant-numeric: tabular-nums;
+}
+.nc-tools {
+  margin-left: auto;
+  display: flex;
+  gap: 2px;
+}
+.nc-quote {
+  margin-top: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  border-left: 2px solid var(--accent-solid);
+  background: var(--surface-sunken);
+  border-radius: 4px;
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.nc-text {
+  width: 100%;
+  min-height: 44px;
+  margin-top: var(--sp-1);
+  border: none;
+  background: transparent;
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--text-primary);
+  resize: vertical;
+  outline: none;
+}
+.nc-text:focus {
+  background: var(--surface-sunken);
+  border-radius: var(--radius-control);
+}
+.nc-audio {
+  margin-top: var(--sp-1);
 }
 
 /* ============================================================
@@ -971,7 +1126,7 @@ textarea {
 
 #search-panel {
   position: absolute;
-  top: calc(var(--sp-3) + 52px + var(--sp-2));
+  top: var(--sp-2);
   right: var(--sp-3);
   z-index: 45;
   width: 320px;
@@ -1091,16 +1246,15 @@ textarea {
 }
 
 /* ============================================================
-   语音录音卡
+   语音录音卡（A10：停靠右侧，不压正文）
    ============================================================ */
 
 #recorder {
   position: fixed;
   z-index: 90;
-  left: 50%;
+  right: var(--sp-4);
   bottom: calc(var(--sp-3) + 56px + var(--sp-4));
-  transform: translateX(-50%);
-  width: 380px;
+  width: 360px;
   max-width: calc(100vw - 24px);
   padding: var(--sp-4);
   background: var(--surface-overlay);
@@ -1108,6 +1262,33 @@ textarea {
   border-radius: var(--radius-surface);
   box-shadow: var(--elev-overlay);
   animation: pop-in var(--dur-base) var(--ease-standard) both;
+}
+.rec-status {
+  min-height: 18px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-tertiary);
+  margin-bottom: var(--sp-2);
+}
+.rec-status.warn {
+  color: var(--warn-text);
+}
+.rec-edit {
+  width: 100%;
+  min-height: 88px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+  resize: vertical;
+  outline: none;
+  margin-bottom: var(--sp-2);
+  transition: border-color var(--dur-fast) var(--ease-standard);
+}
+.rec-edit:focus {
+  border-color: var(--accent-solid);
 }
 .rec-head {
   display: flex;
@@ -1541,12 +1722,20 @@ textarea {
 }
 
 /* ---------- 窄屏适配 ---------- */
-@media (max-width: 760px) {
+@media (max-width: 1180px) {
   .doc-title {
     display: none;
   }
-  #sidebar {
+}
+@media (max-width: 760px) {
+  #sidebar,
+  #notes-panel {
     width: 200px;
+  }
+  #recorder {
+    right: var(--sp-2);
+    left: var(--sp-2);
+    width: auto;
   }
   .brand-sub {
     display: none;

@@ -46,11 +46,30 @@ function wrap(request) {
   });
 }
 
+/** 写操作：等事务真正提交完成再返回（A03/A17：保存完成才可信） */
+function wrapWrite(request, transaction) {
+  return new Promise((resolve, reject) => {
+    let result;
+    request.onsuccess = () => (result = request.result);
+    request.onerror = () => reject(request.error);
+    transaction.oncomplete = () => resolve(result);
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error || new Error("transaction aborted"));
+  });
+}
+
+function runWrite(storeName, op) {
+  return open().then((db) => {
+    const tx = db.transaction(storeName, "readwrite");
+    const result = op(tx.objectStore(storeName), tx);
+    return wrapWrite(result, tx);
+  });
+}
+
 /* ---------- 文档 ---------- */
 
 export async function putDoc(rec) {
-  const db = await open();
-  await wrap(tx(db, "docs", "readwrite").put(rec));
+  await runWrite("docs", (os) => os.put(rec));
 }
 
 export async function getDoc(id) {
@@ -87,15 +106,13 @@ export async function getAnnots(docId) {
 }
 
 export async function saveAnnots(docId, data) {
-  const db = await open();
-  await wrap(tx(db, "annots", "readwrite").put({ docId, data }));
+  await runWrite("annots", (os) => os.put({ docId, data }));
 }
 
 /* ---------- 语音音频 ---------- */
 
 export async function putAudio(id, blob, mime) {
-  const db = await open();
-  await wrap(tx(db, "audio", "readwrite").put({ id, blob, mime }));
+  await runWrite("audio", (os) => os.put({ id, blob, mime }));
 }
 
 export async function getAudio(id) {
@@ -112,8 +129,7 @@ export async function getBookmarks(docId) {
 }
 
 export async function saveBookmarks(docId, items) {
-  const db = await open();
-  await wrap(tx(db, "bookmarks", "readwrite").put({ docId, items }));
+  await runWrite("bookmarks", (os) => os.put({ docId, items }));
 }
 
 /* ---------- 会话 ---------- */
@@ -124,8 +140,7 @@ export async function getSession() {
 }
 
 export async function saveSession(data) {
-  const db = await open();
-  await wrap(tx(db, "session", "readwrite").put({ key: "current", ...data }));
+  await runWrite("session", (os) => os.put({ key: "current", ...data }));
 }
 
 /** 估算存储占用 */

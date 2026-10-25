@@ -7,6 +7,7 @@ import { annot } from "./annotate.js";
 import { sidebar } from "./sidebar.js";
 import { search } from "./search.js";
 import { home } from "./home.js";
+import { notes } from "./notes.js";
 import * as store from "./store.js";
 import { initTheme, toggleTheme, getTheme, toast, showMenu, showShortcuts, loadBar, closeMenus } from "./ui.js";
 import { saveAnnotatedCopy, exportNotesMarkdown } from "./export.js";
@@ -28,6 +29,14 @@ const saveRecDebounced = debounce(saveRec, 800);
 async function openDocument(bytes, name, size, lastModified, opts = {}) {
   loadBar(true);
   try {
+    // A13：录音中切文档 → 先取消录音（结果不写入新文档）
+    if (annot.isRecording()) {
+      annot.cancelRecording();
+      toast("已取消录音", { type: "info" });
+    }
+    // A03：切换前把待保存的批注立即落盘
+    await annot.flushSave();
+
     const id = docId(name, size, lastModified);
     let rec = await store.getDoc(id);
     const now = Date.now();
@@ -50,10 +59,12 @@ async function openDocument(bytes, name, size, lastModified, opts = {}) {
     }
     await store.putDoc(rec);
 
+    search.reset(); // A11：清掉上一文档的搜索状态
     annot.reset();
     await annot.load(id);
     sidebar.docId = id;
     await sidebar.loadMarks(id);
+    notes.reset();
 
     app.id = id;
     app.name = name;
@@ -62,11 +73,13 @@ async function openDocument(bytes, name, size, lastModified, opts = {}) {
     app.rec = rec;
     app.restored = false;
 
+    // A05：先让阅读区进入可见布局，再解析+布局+渲染；
+    // 隐藏容器内页面高度为 0，会导致全部页面被判为可见而全量渲染
+    home.hide();
     await viewer.open(bytes);
     rec.totalPages = viewer.totalPages;
     await store.putDoc(rec);
 
-    home.hide();
     $("#doc-title").textContent = name;
     $("#doc-title").title = name;
     $("#page-total").textContent = viewer.totalPages;
@@ -159,7 +172,76 @@ function saveRec() {
   if (!app.rec) return;
   app.rec.lastPage = viewer.currentPage;
   app.rec.lastRatio = viewer.currentRatio();
-  store.putDoc(app.rec);
+  store.putDoc(app.rec).catch((e) => console.warn("save rec failed", e));
+}
+
+/* ================= 顶栏模式（A09：停靠 / 自动隐藏 / 专注阅读） ================= */
+
+const TOPBAR_KEY = "pdf-reader-topbar";
+
+function topbarMode() {
+  return document.getElementById("reader").dataset.topbar || "docked";
+}
+
+function applyTopbarMode(mode) {
+  const reader = document.getElementById("reader");
+  reader.dataset.topbar = mode;
+  localStorage.setItem(TOPBAR_KEY, mode);
+  clearTimeout(topbarHideTimer);
+  if (mode === "docked") {
+    reader.classList.remove("topbar-hidden");
+    $("#topbar-recall").hidden = true;
+  } else {
+    // 自动隐藏/专注：默认先隐藏；自动隐藏在鼠标进入顶部热区时临时显示
+    reader.classList.add("topbar-hidden");
+    $("#topbar-recall").hidden = false;
+  }
+  saveSession();
+}
+
+function topbarPeek(show) {
+  const reader = document.getElementById("reader");
+  if (topbarMode() !== "autohide") return;
+  reader.classList.toggle("topbar-hidden", !show);
+  $("#topbar-recall").hidden = show;
+}
+
+function topbarBusy() {
+  // 录音、编辑、菜单打开或焦点在栏内时不自动隐藏
+  return (
+    annot.isRecording() ||
+    !!document.querySelector(".menu, #note-pop, #hl-pop, #shortcuts-overlay, #recorder") ||
+    $("#topbar").contains(document.activeElement) ||
+    $("#search-panel")?.contains(document.activeElement)
+  );
+}
+
+let topbarHideTimer = 0;
+function bindTopbarAutohide() {
+  const hot = $("#topbar-hotzone");
+  const show = () => {
+    clearTimeout(topbarHideTimer);
+    topbarPeek(true);
+  };
+  hot.addEventListener("mouseenter", show);
+  $("#topbar").addEventListener("mouseenter", show);
+  $("#topbar").addEventListener("mouseleave", () => {
+    clearTimeout(topbarHideTimer);
+    topbarHideTimer = setTimeout(() => {
+      if (!topbarBusy()) topbarPeek(false);
+    }, 600);
+  });
+  // 滚动/点击他处时若在自动隐藏模式则收起
+  $("#scroll-area").addEventListener(
+    "pointerdown",
+    () => {
+      clearTimeout(topbarHideTimer);
+      topbarHideTimer = setTimeout(() => {
+        if (!topbarBusy()) topbarPeek(false);
+      }, 600);
+    },
+    true
+  );
 }
 
 /* ================= 状态栏 ================= */
@@ -184,6 +266,8 @@ function bindToolbar() {
   $("#btn-home").addEventListener("click", () => {
     saveSession();
     saveRec();
+    annot.cancelRecording(); // A13：回首页前释放麦克风与录音会话
+    annot.flushSave();
     home.show();
   });
   $("#btn-open").addEventListener("click", () => $("#file-input").click());
@@ -202,6 +286,13 @@ function bindToolbar() {
   $("#btn-voice").addEventListener("click", () => annot.startVoiceNote());
   $("#btn-bookmark").addEventListener("click", () => sidebar.toggleMark());
   $("#btn-sidebar").addEventListener("click", () => sidebar.toggle());
+  $("#btn-notes").addEventListener("click", () => notes.toggle());
+  $("#btn-topbar-collapse").addEventListener("click", () => applyTopbarMode("focus"));
+  $("#topbar-recall").addEventListener("click", () => {
+    // 专注模式：召回即恢复停靠；自动隐藏模式：临时显示
+    if (topbarMode() === "focus") applyTopbarMode("docked");
+    else topbarPeek(true);
+  });
 
   $("#btn-save-copy").addEventListener("click", async () => {
     if (!app.bytes) return;
@@ -243,9 +334,32 @@ function bindToolbar() {
         },
         { sep: true },
         {
+          icon: "panel",
+          label: "顶栏：顶部停靠",
+          onClick: () => applyTopbarMode("docked"),
+        },
+        {
+          icon: "panel",
+          label: "顶栏：自动隐藏",
+          onClick: () => applyTopbarMode("autohide"),
+        },
+        {
+          icon: "panel",
+          label: "专注阅读（隐藏顶栏）",
+          key: "T",
+          onClick: () => applyTopbarMode("focus"),
+        },
+        { sep: true },
+        {
           icon: "eye",
           label: annot.visible ? "隐藏批注" : "显示批注",
           onClick: () => annot.setVisible(!annot.visible),
+        },
+        {
+          icon: "note",
+          label: "笔记旁注栏",
+          key: "N",
+          onClick: () => notes.toggle(),
         },
         {
           icon: "fileText",
@@ -290,6 +404,22 @@ function bindKeys() {
     const inField = /INPUT|TEXTAREA/.test(document.activeElement?.tagName || "");
     const mod = e.ctrlKey || e.metaKey;
 
+    // A14：输入框/文本域内保持原生编辑行为——Ctrl+Z 撤销文字，不触发批注撤销
+    if (inField) {
+      if (mod && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        $("#file-input").click();
+        return;
+      }
+      if (e.key === "Escape") {
+        search.closePanel();
+        closeMenus();
+      }
+      return; // 其余按键（含 Ctrl+Z / Ctrl+F / 单键快捷键）交给输入框原生处理
+    }
+    // 输入法合成期间不触发任何单键快捷键
+    if (e.isComposing) return;
+
     if (mod && e.key.toLowerCase() === "o") {
       e.preventDefault();
       $("#file-input").click();
@@ -307,7 +437,7 @@ function bindKeys() {
     }
     if (mod && e.key.toLowerCase() === "z") {
       e.preventDefault();
-      annot.undo();
+      annot.undo(); // 仅在非输入焦点时作为批注撤销
       return;
     }
     if (e.key === "Escape") {
@@ -319,7 +449,7 @@ function bindKeys() {
       if (annot.tool !== "select") annot.setTool("select");
       return;
     }
-    if (inField || $("#reader").hidden) return;
+    if ($("#reader").hidden) return;
 
     switch (e.key) {
       case "?":
@@ -357,6 +487,15 @@ function bindKeys() {
       case "H":
         home.show();
         saveSession();
+        break;
+      case "t":
+      case "T":
+        // A09：专注阅读 ↔ 顶部停靠
+        applyTopbarMode(topbarMode() === "docked" ? "focus" : "docked");
+        break;
+      case "n":
+      case "N":
+        notes.toggle();
         break;
       case "1":
         viewer.setZoom("width");
@@ -413,8 +552,11 @@ async function boot() {
   sidebar.init();
   search.init();
   home.init();
+  notes.init();
   bindToolbar();
   bindKeys();
+  bindTopbarAutohide();
+  applyTopbarMode(localStorage.getItem(TOPBAR_KEY) || "docked");
 
   onViewer("pageChange", () => {
     updateStatus();
@@ -436,6 +578,7 @@ async function boot() {
   addEventListener("beforeunload", () => {
     saveSession();
     saveRec();
+    annot.flushSave(); // A03：尽力同步落盘待保存批注
   });
 
   // Service Worker（PWA 离线；localhost 可用；桌面版由内置服务器供文件，无需 SW）

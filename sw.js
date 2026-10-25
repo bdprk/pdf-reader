@@ -1,6 +1,6 @@
 /* PDF 阅读器 · Service Worker：离线可用（应用外壳 + vendor 预缓存，字体/CMap 运行时缓存） */
 
-const VERSION = "pdf-reader-v1";
+const VERSION = "pdf-reader-v2";
 const SHELL = [
   "./",
   "index.html",
@@ -20,6 +20,7 @@ const SHELL = [
   "js/voice.js",
   "js/export.js",
   "js/home.js",
+  "js/notes.js",
   "vendor/pdfjs/pdf.mjs",
   "vendor/pdfjs/pdf.worker.mjs",
   "vendor/pdf-lib/pdf-lib.min.js",
