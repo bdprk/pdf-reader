@@ -1,0 +1,70 @@
+{
+  "name": "pdf-reader",
+  "version": "1.0.0",
+  "description": "PDF 阅读器 · 论文阅读与批注（右键长按画画、语音笔记、阅读位置记忆）",
+  "license": "MIT",
+  "main": "desktop/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable nsis",
+    "dist:portable": "electron-builder --win portable",
+    "server": "node server.mjs"
+  },
+  "devDependencies": {
+    "electron": "^45.0.0",
+    "electron-builder": "^26.18.0",
+    "https-proxy-agent": "^9.1.0"
+  },
+  "build": {
+    "appId": "com.pdfreader.app",
+    "productName": "PDF 阅读器",
+    "copyright": "PDF 阅读器",
+    "electronDist": "node_modules/electron/dist",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "index.html",
+      "favicon.svg",
+      "manifest.webmanifest",
+      "sw.js",
+      "css/**/*",
+      "js/**/*",
+      "icons/**/*",
+      "samples/**/*",
+      "vendor/**/*",
+      "desktop/**/*"
+    ],
+    "extraMetadata": {
+      "main": "desktop/main.js"
+    },
+    "win": {
+      "icon": "icons/icon.ico",
+      "target": [
+        "portable",
+        "nsis"
+      ],
+      "artifactName": "PDF阅读器-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "PDF阅读器-portable-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "PDF 阅读器"
+    },
+    "fileAssociations": [
+      {
+        "ext": "pdf",
+        "name": "PDF Document",
+        "description": "PDF 文档",
+        "role": "Viewer",
+        "icon": "icons/icon.ico"
+      }
+    ]
+  }
+}

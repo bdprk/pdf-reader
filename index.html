@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>PDF 阅读器 · 论文阅读与批注</title>
+  <meta name="description" content="PDF 阅读器：专注论文阅读的 PDF 阅读器。右键长按即可画画批注，语音笔记随说随存，阅读位置自动恢复。所有数据只存本机。" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <meta name="theme-color" content="#2F62E4" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0C0E12" media="(prefers-color-scheme: dark)" />
+  <link rel="stylesheet" href="css/tokens.css" />
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+
+  <!-- ================= 首页 ================= -->
+  <section id="home">
+    <header class="home-head">
+      <div class="brand">
+        <img class="brand-mark" src="icons/icon.svg" alt="PDF 阅读器" />
+        <div>
+          <div class="brand-name">PDF 阅读器</div>
+          <div class="brand-sub">论文阅读与批注</div>
+        </div>
+      </div>
+      <button class="icon-btn js-theme-btn" title="切换主题 (D)"></button>
+    </header>
+
+    <main class="home-main">
+      <div class="home-title">
+        <h1 id="home-title-text">继续阅读</h1>
+        <span id="home-title-sub"></span>
+      </div>
+
+      <div id="recent-list" class="recent-grid"></div>
+
+      <div id="home-empty" class="drop-hero">
+        <svg class="hero-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M13.5 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5.5-5z"/>
+          <path d="M13.5 3v5H19"/><path d="M9 13.5h6M9 17h6"/>
+        </svg>
+        <h2>把 PDF 拖到这里</h2>
+        <p>文件与批注只保存在本机浏览器存储中，不上传、不修改原文件；<br>「保存副本」会另存为一个带批注的新文件。</p>
+        <div class="hero-actions">
+          <button id="open-btn-home" class="btn primary">选择文件</button>
+          <button id="sample-btn" class="btn ghost">打开示例论文</button>
+        </div>
+      </div>
+    </main>
+
+    <footer class="home-foot">
+      <span><kbd>Ctrl</kbd>+<kbd>O</kbd> 打开文件</span>
+      <span><kbd>?</kbd> 快捷键</span>
+      <span>页面上按住右键 = 画画</span>
+    </footer>
+  </section>
+
+  <!-- ================= 阅读器 ================= -->
+  <section id="reader" hidden>
+    <!-- 顶部悬浮操作栏 -->
+    <header id="topbar">
+      <div class="tb-group">
+        <button id="btn-home" class="icon-btn" title="首页 (H)" data-icon="home"></button>
+        <button id="btn-open" class="icon-btn" title="打开文件 (Ctrl+O)" data-icon="folder"></button>
+      </div>
+      <span id="doc-title" class="doc-title"></span>
+      <div class="tb-group">
+        <button id="btn-zoom-out" class="icon-btn sm" title="缩小 (-)" data-icon="zoomOut"></button>
+        <button id="zoom-label" class="zoom-label" title="实际大小 (0)">100%</button>
+        <button id="btn-zoom-in" class="icon-btn sm" title="放大 (+)" data-icon="zoomIn"></button>
+        <span class="tb-sep"></span>
+        <button id="btn-fit-width" class="icon-btn" data-zoom="width" title="适应宽度 (1)" data-icon="fitWidth"></button>
+        <button id="btn-fit-page" class="icon-btn" data-zoom="page" title="适应页面 (2)" data-icon="fitPage"></button>
+      </div>
+      <div class="tb-group">
+        <button id="btn-search" class="icon-btn" title="查找 (Ctrl+F)" data-icon="search"></button>
+        <button id="btn-bookmark" class="icon-btn" title="添加书签 (B)" data-icon="bookmark"></button>
+        <button id="btn-voice" class="icon-btn" title="语音笔记 (V)" data-icon="mic"></button>
+        <button id="btn-annot-toggle" class="icon-btn" title="批注工具盘" data-icon="pen"></button>
+      </div>
+      <span class="tb-sep"></span>
+      <button id="btn-save-copy" class="btn primary sm" title="保存批注副本 (Ctrl+S)">保存副本</button>
+      <button id="btn-more" class="icon-btn" title="更多" data-icon="more"></button>
+      <button class="icon-btn js-theme-btn" title="切换主题 (D)"></button>
+      <button id="btn-sidebar" class="icon-btn" title="侧栏 (S)" data-icon="panel"></button>
+    </header>
+
+    <!-- 侧栏 -->
+    <aside id="sidebar" class="closed">
+      <div class="side-tabs">
+        <button class="side-tab active" data-tab="thumbs">缩略图</button>
+        <button class="side-tab" data-tab="outline">目录</button>
+        <button class="side-tab" data-tab="marks">书签</button>
+      </div>
+      <div class="side-body">
+        <div id="tab-thumbs" class="tab-pane"></div>
+        <div id="tab-outline" class="tab-pane" hidden></div>
+        <div id="tab-marks" class="tab-pane" hidden></div>
+      </div>
+    </aside>
+
+    <!-- 页面滚动区 -->
+    <div id="scroll-area"><div id="pages"></div></div>
+
+    <!-- 批注工具盘 -->
+    <div id="annot-bar" hidden>
+      <div class="ab-row">
+        <span class="ab-label">工具</span>
+        <button class="tool-btn" data-tool="select" title="选择 / 阅读" data-icon="cursor"></button>
+        <button class="tool-btn" data-tool="pen" title="画笔（右键长按也可画）" data-icon="pen"></button>
+        <button class="tool-btn" data-tool="marker" title="荧光笔" data-icon="marker"></button>
+        <button class="tool-btn" data-tool="eraser" title="橡皮擦" data-icon="eraser"></button>
+      </div>
+      <div class="ab-row" data-row="colors"></div>
+      <div class="ab-row" data-row="sizes"></div>
+      <div class="ab-row">
+        <span class="ab-label">操作</span>
+        <button class="tool-btn" data-act="undo" title="撤销 (Ctrl+Z)" data-icon="undo"></button>
+        <button class="tool-btn" data-act="clear" title="清除本页批注" data-icon="trash"></button>
+        <button class="tool-btn" data-act="hide" title="隐藏 / 显示全部批注" data-icon="eye"></button>
+        <button class="tool-btn" data-act="close" title="收起工具盘" data-icon="x" style="margin-left:auto"></button>
+      </div>
+      <div class="ab-hint">按住<kbd>右键</kbd>随时开画，松开成笔；批注自动保存在本机。</div>
+    </div>
+
+    <!-- 搜索面板 -->
+    <div id="search-panel" hidden>
+      <div class="sp-input-row">
+        <div class="sp-input-wrap">
+          <span data-icon="search" data-size="15" style="display:inline-flex;color:var(--text-tertiary)"></span>
+          <input id="search-input" type="text" placeholder="全文查找，也可语音输入…" autocomplete="off" />
+          <button id="search-mic" class="icon-btn sm" title="语音搜索" data-icon="mic"></button>
+        </div>
+        <span id="search-count" class="sp-count"></span>
+      </div>
+      <div class="sp-row2">
+        <span class="sp-count">Enter 下一个 · Shift+Enter 上一个</span>
+        <div class="sp-nav">
+          <button id="search-prev" class="icon-btn sm" title="上一个" data-icon="chevUp"></button>
+          <button id="search-next" class="icon-btn sm" title="下一个" data-icon="chevDown"></button>
+          <button id="search-close" class="icon-btn sm" title="关闭 (Esc)" data-icon="x"></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 状态胶囊 -->
+    <div id="status-pill">
+      <input id="page-input" type="number" min="1" value="1" title="跳转到页码" />
+      <span>/</span>
+      <span id="page-total">1</span>
+      <div class="progress"><i id="progress-fill"></i></div>
+    </div>
+
+    <!-- 选区工具条（动态填充） -->
+    <div id="sel-toolbar" hidden></div>
+
+    <div id="toast-root"></div>
+  </section>
+
+  <!-- 全局浮层 -->
+  <div id="drop-veil" hidden><div class="drop-card">松开打开 PDF</div></div>
+  <div id="load-bar"></div>
+  <input type="file" id="file-input" accept="application/pdf,.pdf" hidden />
+
+  <script src="vendor/pdf-lib/pdf-lib.min.js"></script>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

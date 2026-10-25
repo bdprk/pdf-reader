@@ -1,0 +1,188 @@
+/* ============================================================
+   PDF 阅读器 · 设计令牌
+   来源：Axis 设计系统（tokens/primitive + tokens/semantic）
+   组件只引用语义角色；批注色板为阅读器专用扩展
+   ============================================================ */
+
+:root {
+  /* ---- 字体（中文优先） ---- */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Source Han Sans SC", "Noto Sans CJK SC", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
+
+  --text-2xs: 12px;
+  --text-xs: 13px;
+  --text-sm: 14px;
+  --text-md: 15px;
+  --text-lg: 17px;
+  --text-xl: 20px;
+  --text-2xl: 26px;
+
+  --leading-tight: 1.25;
+  --leading-snug: 1.4;
+  --leading-normal: 1.6;
+
+  /* ---- 间距（4px 栅格） ---- */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-10: 40px;
+
+  /* ---- 尺寸 ---- */
+  --control-sm: 32px;
+  --control-md: 40px;
+  --control-lg: 44px;
+  --icon-sm: 16px;
+  --icon-md: 20px;
+  --icon-lg: 24px;
+  --rail: 3px;
+
+  /* ---- 轮廓 ---- */
+  --radius-control: 8px;
+  --radius-container: 12px;
+  --radius-surface: 16px;
+  --radius-pill: 999px;
+
+  /* ---- 动效 ---- */
+  --dur-instant: 80ms;
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --dur-slow: 320ms;
+  --ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --dist-sm: 4px;
+  --dist-md: 8px;
+
+  /* ---- 批注色板（阅读器扩展） ---- */
+  --ink-red: #d64a5b;
+  --ink-blue: #2f62e4;
+  --ink-green: #1a7f52;
+  --ink-amber: #8a5a00;
+  --ink-black: #171a1f;
+  --marker-yellow: #ffe7bf;
+  --marker-green: #c9e9d6;
+  --marker-blue: #dce7ff;
+  --marker-pink: #f9cfd4;
+  --marker-alpha: 0.72;
+
+  /* ---- 纸面 ---- */
+  --hold-ring: rgba(47, 98, 228, 0.9);
+}
+
+/* ---- 浅色主题 ---- */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  --surface-base: #f4f6f8;
+  --surface-raised: #ffffff;
+  --surface-sunken: #e8ebef;
+  --surface-overlay: #ffffff;
+  --surface-inverse: #171a1f;
+  --surface-scrim: rgba(12, 14, 18, 0.45);
+  --surface-desk: radial-gradient(1200px 800px at 50% -10%, #eef2f9 0%, #e7ebf1 55%, #dfe4eb 100%);
+
+  --text-primary: #171a1f;
+  --text-secondary: #454b54;
+  --text-tertiary: #666e79;
+  --text-disabled: #8b939e;
+  --text-inverse: #fbfcfd;
+  --text-link: #234fc0;
+  --text-on-accent: #ffffff;
+
+  --border-subtle: #e8ebef;
+  --border-default: #d6dbe1;
+  --border-strong: #b4bbc4;
+  --border-control: #7c848f;
+  --border-focus: #2f62e4;
+
+  --accent-solid: #2f62e4;
+  --accent-solid-hover: #234fc0;
+  --accent-solid-active: #1d3f99;
+  --accent-subtle: #eef3ff;
+  --accent-subtle-border: #bbd0ff;
+  --accent-text: #234fc0;
+  --accent-rail: #2f62e4;
+
+  --pos-solid: #1a7f52;
+  --pos-text: #146340;
+  --pos-surface: #e8f5ee;
+  --pos-border: #c9e9d6;
+
+  --warn-solid: #8a5a00;
+  --warn-text: #6e4800;
+  --warn-surface: #fff4e0;
+  --warn-border: #ffe7bf;
+
+  --neg-solid: #c22e3e;
+  --neg-text: #9e2432;
+  --neg-surface: #fdecee;
+  --neg-border: #f9cfd4;
+
+  --elev-raised: 0 1px 2px rgba(12, 14, 18, 0.06), 0 1px 1px rgba(12, 14, 18, 0.04);
+  --elev-overlay: 0 2px 6px rgba(12, 14, 18, 0.1), 0 12px 32px rgba(12, 14, 18, 0.14);
+
+  --page-shadow: 0 1px 2px rgba(12, 14, 18, 0.08), 0 4px 16px rgba(12, 14, 18, 0.08);
+  --hold-ring: rgba(47, 98, 228, 0.9);
+}
+
+/* ---- 暗色主题（重新指派，非反转） ---- */
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --surface-base: #0c0e12;
+  --surface-raised: #171b21;
+  --surface-sunken: #0a0c10;
+  --surface-overlay: #1b2027;
+  --surface-inverse: #e8ebef;
+  --surface-scrim: rgba(0, 0, 0, 0.62);
+  --surface-desk: radial-gradient(1200px 800px at 50% -10%, #141922 0%, #10141b 55%, #0c0e12 100%);
+
+  --text-primary: #e9edf2;
+  --text-secondary: #b4bbc4;
+  --text-tertiary: #8b939e;
+  --text-disabled: #666e79;
+  --text-inverse: #0c0e12;
+  --text-link: #8fb0ff;
+  --text-on-accent: #ffffff;
+
+  --border-subtle: #2a2f36;
+  --border-default: #454b54;
+  --border-strong: #666e79;
+  --border-control: #666e79;
+  --border-focus: #5c87f5;
+
+  --accent-solid: #2f62e4;
+  --accent-solid-hover: #3d6fea;
+  --accent-solid-active: #234fc0;
+  --accent-subtle: #17233d;
+  --accent-subtle-border: #2b3f6b;
+  --accent-text: #8fb0ff;
+  --accent-rail: #5c87f5;
+
+  --pos-solid: #1a7f52;
+  --pos-text: #6fbf95;
+  --pos-surface: #12251b;
+  --pos-border: #1f4a33;
+
+  --warn-solid: #8a5a00;
+  --warn-text: #f0b95c;
+  --warn-surface: #2a1e08;
+  --warn-border: #4a3616;
+
+  --neg-solid: #c22e3e;
+  --neg-text: #e88a96;
+  --neg-surface: #2a1114;
+  --neg-border: #4c1d24;
+
+  --elev-raised: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --elev-overlay: 0 2px 8px rgba(0, 0, 0, 0.55), 0 16px 40px rgba(0, 0, 0, 0.45);
+
+  --page-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 4px 20px rgba(0, 0, 0, 0.4);
+  --hold-ring: rgba(143, 176, 255, 0.95);
+}
