@@ -1,0 +1,215 @@
+/* PDF 阅读器 · 右侧文字旁注栏（A10）
+   - 笔记以文字卡片呈现，正文页面只保留小锚点（annotate.js 的 pin）
+   - 支持定位原文、编辑、复制、筛选、删除、录音回放
+   - 语音笔记与高亮笔记统一列出；切换文档后随 annot 数据刷新
+*/
+
+import { $, el, debounce, fmtTime } from "./util.js";
+import { icon } from "./icons.js";
+import { viewer } from "./viewer.js";
+import { annot } from "./annotate.js";
+import * as store from "./store.js";
+import { toast } from "./ui.js";
+
+export const notes = {
+  open: false,
+  _audio: null,
+  _audioKey: null,
+
+  init() {
+    $("#notes-close").addEventListener("click", () => notes.close());
+    $("#notes-filter").addEventListener("input", debounce(() => notes.render(), 200));
+    $("#notes-panel").addEventListener("pointerdown", (e) => e.stopPropagation());
+
+    annot.onPinActivated = (id) => notes.revealNote("note", id);
+    annot.onNotesChanged = () => notes.render();
+    annot.openNotesPanel = () => notes.show();
+  },
+
+  reset() {
+    notes.render();
+  },
+
+  toggle() {
+    notes.open ? notes.close() : notes.show();
+  },
+
+  show() {
+    notes.open = true;
+    $("#notes-panel").classList.remove("closed");
+    $("#btn-notes")?.classList.add("active");
+    notes.render();
+  },
+
+  close() {
+    notes.open = false;
+    $("#notes-panel").classList.add("closed");
+    $("#btn-notes")?.classList.remove("active");
+  },
+
+  entries() {
+    const out = [];
+    for (const n of annot.data.notes) {
+      out.push({ kind: "note", id: n.id, page: n.page, text: n.text || "", quote: "", audioId: n.audioId || null, t: n.t || 0 });
+    }
+    for (const h of annot.data.highlights) {
+      out.push({ kind: "hl", id: h.id, page: h.page, text: h.note || "", quote: h.text || "", audioId: h.audioId || null, t: h.t || 0 });
+    }
+    return out.sort((a, b) => a.page - b.page || a.t - b.t);
+  },
+
+  render() {
+    const list = $("#notes-list");
+    if (!list) return;
+    list.innerHTML = "";
+    const q = ($("#notes-filter").value || "").trim().toLowerCase();
+    const all = notes.entries();
+    const items = q
+      ? all.filter((e) => e.text.toLowerCase().includes(q) || e.quote.toLowerCase().includes(q) || String(e.page) === q)
+      : all;
+    $("#notes-count").textContent = `${items.length}${q ? "/" + all.length : ""} 条`;
+    if (!items.length) {
+      list.appendChild(
+        el(
+          "div",
+          "pane-empty",
+          all.length
+            ? "没有匹配的笔记"
+            : "还没有文字笔记<br>选中正文 → 「语音」按钮，或按 V 开始语音转文字"
+        )
+      );
+      return;
+    }
+    for (const e of items) list.appendChild(notes._card(e));
+  },
+
+  _card(e) {
+    const card = el("div", "note-card");
+    card.dataset.kind = e.kind;
+    card.dataset.id = e.id;
+    card.dataset.page = e.page;
+
+    const head = el("div", "nc-head");
+    head.innerHTML = `
+      <span class="nc-page"></span>
+      <span class="nc-kind">${e.kind === "hl" ? "高亮" : "语音笔记"}</span>
+      <span class="nc-time">${e.t ? fmtTime(e.t) : ""}</span>
+      <span class="nc-tools">
+        <button class="icon-btn sm" data-act="locate" title="定位到原文">${icon("search", { size: 13 })}</button>
+        <button class="icon-btn sm" data-act="copy" title="复制文字">${icon("copy", { size: 13 })}</button>
+        <button class="icon-btn sm" data-act="delete" title="删除（Ctrl+Z 可撤销）">${icon("trash", { size: 13 })}</button>
+      </span>`;
+    head.querySelector(".nc-page").textContent = `第 ${e.page} 页`;
+    card.appendChild(head);
+
+    if (e.quote) {
+      const quote = el("div", "nc-quote");
+      quote.textContent = e.quote.length > 120 ? e.quote.slice(0, 120) + "…" : e.quote;
+      card.appendChild(quote);
+    }
+
+    const ta = el("textarea", "nc-text");
+    ta.placeholder = e.kind === "hl" ? "写下你的想法…" : "（无文字，可手动补充）";
+    ta.rows = e.kind === "hl" ? 2 : 4;
+    ta.value = e.text;
+    ta.addEventListener("input", debounce(() => {
+      const v = ta.value;
+      if (e.kind === "note") {
+        const n = annot.data.notes.find((x) => x.id === e.id);
+        if (n) n.text = v;
+      } else {
+        const h = annot.data.highlights.find((x) => x.id === e.id);
+        if (h) h.note = v;
+      }
+      annot._persist();
+      // 同步页面锚点提示
+      const pg = viewer.pages[e.page - 1];
+      if (pg) annot._renderPins(pg);
+    }, 400));
+    ta.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+    card.appendChild(ta);
+
+    if (e.audioId) {
+      const row = el("div", "nc-audio");
+      row.innerHTML = `<button class="btn ghost sm" data-act="play">${icon("play", { size: 13 })}播放录音</button>`;
+      row.querySelector('[data-act="play"]').addEventListener("click", () => notes._play(e.id, e.audioId, row));
+      card.appendChild(row);
+    }
+
+    head.querySelector('[data-act="locate"]').addEventListener("click", () => notes.locate(e));
+    head.querySelector('[data-act="copy"]').addEventListener("click", async () => {
+      const text = [e.quote, e.text].filter(Boolean).join("\n");
+      if (!text) return toast("没有可复制的文字", { type: "warn" });
+      try {
+        await navigator.clipboard.writeText(text);
+        toast("已复制到剪贴板", { type: "success" });
+      } catch {
+        toast("复制失败", { type: "warn" });
+      }
+    });
+    head.querySelector('[data-act="delete"]').addEventListener("click", () => {
+      if (e.kind === "note") {
+        annot.deleteNote(e.id);
+        toast("已删除语音笔记（Ctrl+Z 可撤销）");
+      } else {
+        annot.deleteHighlight(e.id);
+        toast("已删除高亮（Ctrl+Z 可撤销）");
+      }
+    });
+
+    return card;
+  },
+
+  _play(key, audioId, row) {
+    if (notes._audio && notes._audioKey === key) {
+      notes._audio.pause();
+      notes._audio = null;
+      notes._audioKey = null;
+      row.querySelector("button").innerHTML = `${icon("play", { size: 13 })}播放录音`;
+      return;
+    }
+    notes._audio?.pause();
+    store.getAudio(audioId).then((a) => {
+      if (!a) return toast("录音数据不存在", { type: "warn" });
+      const audio = new Audio(URL.createObjectURL(a.blob));
+      notes._audio = audio;
+      notes._audioKey = key;
+      audio.onended = () => {
+        notes._audio = null;
+        notes._audioKey = null;
+        const btn = row.querySelector("button");
+        if (btn) btn.innerHTML = `${icon("play", { size: 13 })}播放录音`;
+      };
+      row.querySelector("button").innerHTML = `${icon("stop", { size: 13 })}停止播放`;
+      audio.play().catch(() => toast("播放失败", { type: "warn" }));
+    });
+  },
+
+  /** 定位：跳页并把锚点/高亮滚到视口中部 */
+  locate(e) {
+    const p = viewer.pages[e.page - 1];
+    if (!p) return;
+    const area = $("#scroll-area");
+    let target = p.el.offsetTop;
+    if (e.kind === "note") {
+      const n = annot.data.notes.find((x) => x.id === e.id);
+      if (n && p.el.offsetHeight) target += n.y * p.el.offsetHeight - area.clientHeight / 2;
+    } else {
+      const h = annot.data.highlights.find((x) => x.id === e.id);
+      if (h?.rects[0] && p.el.offsetHeight) target += h.rects[0].y * p.el.offsetHeight - area.clientHeight / 2;
+    }
+    area.scrollTo({ top: Math.max(0, target), behavior: "smooth" });
+  },
+
+  /** 页面锚点点击 → 打开旁注栏并闪烁对应卡片 */
+  revealNote(kind, id) {
+    notes.show();
+    requestAnimationFrame(() => {
+      const card = $(`#notes-list .note-card[data-kind="${kind}"][data-id="${id}"]`);
+      if (!card) return;
+      card.scrollIntoView({ block: "center", behavior: "smooth" });
+      card.classList.add("flash");
+      setTimeout(() => card.classList.remove("flash"), 1600);
+    });
+  },
+};

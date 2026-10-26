@@ -1,0 +1,20 @@
+{
+  "name": "PDF 阅读器 · 论文阅读与批注",
+  "short_name": "PDF 阅读器",
+  "description": "专注论文阅读的 PDF 阅读器：右键长按即可画画批注，语音笔记随说随存，阅读位置自动恢复。所有数据只存本机。",
+  "lang": "zh-CN",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#F4F6F8",
+  "theme_color": "#2F62E4",
+  "categories": ["education", "productivity", "books"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
