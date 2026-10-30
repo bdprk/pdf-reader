@@ -408,9 +408,14 @@ export const search = {
     ta.value = h.note || "";
     const audio = pop.querySelector(".np-audio");
     if (h.audioId) {
+      search.closeHlAudioUrl(); // 复用前清理旧 URL
       store.getAudio(h.audioId).then((a) => {
-        if (a) audio.src = URL.createObjectURL(a.blob);
-        else audio.remove();
+        if (a) {
+          hlPopUrl = URL.createObjectURL(a.blob);
+          audio.src = hlPopUrl;
+        } else {
+          audio.remove();
+        }
       });
     } else audio.remove();
     const colors = pop.querySelector(".hl-colors");
@@ -459,10 +464,20 @@ export const search = {
     hlPopEl?.remove();
     hlPopEl = null;
     document.removeEventListener("pointerdown", onHlPopOutside, true);
+    search.closeHlAudioUrl();
+  },
+
+  /** 释放高亮弹层里录音的 object URL，避免内存泄漏 */
+  closeHlAudioUrl() {
+    if (hlPopUrl) {
+      URL.revokeObjectURL(hlPopUrl);
+      hlPopUrl = null;
+    }
   },
 };
 
 let hlPopEl = null;
+let hlPopUrl = null;
 function onHlPopOutside(e) {
   if (hlPopEl && !hlPopEl.contains(e.target)) search.closeHighlightPop();
 }

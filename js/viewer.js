@@ -14,8 +14,36 @@ const PAGE_GAP = 20;
 const PAD_TOP = 24; // 顶栏已停靠为布局行，滚动区不含工具栏高度
 const PAD_BOTTOM = 96;
 const PAD_X = 28;
-const RENDER_BUDGET_BYTES = 160 * 1024 * 1024; // A06：PDF 画布像素总预算（bytes = w*h*4）
+const RENDER_BUDGET_BYTES = 96 * 1024 * 1024; // A06：PDF 画布像素总预算（bytes = w*h*4）
 const MAX_PAGE_PIXELS = 16_000_000; // A06：单页画布像素上限（超大缩放下降低内部分辨率）
+
+/* ---- 缩略图渲染的有界并发队列（默认 2 路，避免大文档一次性并发渲染过多 → 内存尖峰/卡顿） ---- */
+function makeThumbQueue(concurrency = 2) {
+  let running = 0;
+  const queue = [];
+  const pump = () => {
+    while (running < concurrency && queue.length) {
+      const job = queue.shift();
+      running++;
+      Promise.resolve()
+        .then(job)
+        .catch(() => {})
+        .finally(() => {
+          running--;
+          pump();
+        });
+    }
+  };
+  return {
+    enqueue(job) {
+      return new Promise((resolve) => {
+        queue.push(() => job().then(resolve, resolve));
+        pump();
+      });
+    },
+  };
+}
+const thumbQueue = makeThumbQueue(2);
 
 /* ---- 事件发射器（模块间解耦） ---- */
 const _listeners = { pageChange: [], zoomChange: [], ready: [], annotRedraw: [] };
@@ -342,9 +370,27 @@ export const viewer = {
 
   async renderPage(p, force = false) {
     const key = `${viewer.scale.toFixed(4)}|${viewer.rotation}`;
-    if (!force && p.renderedKey === key) return;
     // A05：页面不可测量（如隐藏容器内、单页模式下 display:none）时不调度
     if (!p.el.offsetWidth || !p.el.offsetHeight) return;
+
+    // A06：超大缩放下限制单页画布像素（CSS 尺寸不变，内部分辨率封顶）
+    let renderScale = viewer.scale * DPR;
+    const baseArea = p.baseVp.width * p.baseVp.height;
+    if (baseArea * renderScale * renderScale > MAX_PAGE_PIXELS) {
+      renderScale = Math.sqrt(MAX_PAGE_PIXELS / baseArea);
+    }
+    const vp = p.page.getViewport({ scale: renderScale, rotation: viewer.rotation });
+    // 仅当“记录的 key 一致”且“画布确实已按当前 vp 分辨率画过”才跳过。
+    // 否则（如竞态导致 renderedKey 已置位但 canvas 仍是默认 300x150 / 被回收成 0）必须重画，
+    // 否则该页会永久显示空白/拉伸的小图。
+    if (
+      !force &&
+      p.renderedKey === key &&
+      Math.abs(p.canvas.width - Math.round(vp.width)) <= 1 &&
+      Math.abs(p.canvas.height - Math.round(vp.height)) <= 1
+    ) {
+      return;
+    }
 
     // A07：每页任务令牌——旧任务的收尾不得影响新任务状态
     const myToken = ++p.renderToken;
@@ -366,14 +412,7 @@ export const viewer = {
       p.renderTask = null;
     }
 
-    // A06：超大缩放下限制单页画布像素（CSS 尺寸不变，内部分辨率封顶）
-    let renderScale = viewer.scale * DPR;
-    const baseArea = p.baseVp.width * p.baseVp.height;
-    if (baseArea * renderScale * renderScale > MAX_PAGE_PIXELS) {
-      renderScale = Math.sqrt(MAX_PAGE_PIXELS / baseArea);
-    }
-    const vp = p.page.getViewport({ scale: renderScale, rotation: viewer.rotation });
-    // 必须先按视口尺寸设置画布，再渲染
+    // 必须先按视口尺寸设置画布，再渲染（vp 已在函数开头算好）
     p.canvas.width = vp.width;
     p.canvas.height = vp.height;
     p.canvas.style.width = p.baseVp.width * viewer.scale + "px";
@@ -424,6 +463,14 @@ export const viewer = {
     p._canvasBytes = 0;
     p.renderedKey = "";
     p.textLayer.innerHTML = ""; // 离屏页释放文本层 DOM（重渲染时重建）
+    // 释放文本内容引用，降低离屏页的常驻内存（重渲染时会按需重建）
+    p.textContent = null;
+    p.textItems = [];
+    if (p.searchLayer) {
+      p.searchLayer.innerHTML = "";
+      p.searchLayer.remove();
+      p.searchLayer = null;
+    }
   },
 
   /** 超预算时从离屏最远的页开始回收位图（可见窗口±一屏内不回收） */
@@ -493,6 +540,9 @@ export const viewer = {
       area.scrollTo({ top: target, behavior: "smooth" });
     } else {
       area.scrollTop = target;
+      // 瞬时跳转同样兜底调度一次，避免目标页漏画
+      viewer._renderVisible(true);
+      requestAnimationFrame(() => viewer._renderVisible(true));
     }
     viewer._updateCurrentPage();
   },
@@ -536,6 +586,10 @@ export const viewer = {
       const area = $("#scroll-area");
       area.scrollTop = p.el.offsetTop + p.el.offsetHeight * ratio;
       viewer._updateCurrentPage();
+      // 直接赋值 scrollTop 只触发一次滚动事件，且可能被 throttleRAF 合并吞掉；
+      // 这里兜底主动按新位置调度一次渲染，确保目标带内的页不会漏画。
+      viewer._renderVisible(true);
+      requestAnimationFrame(() => viewer._renderVisible(true));
     });
   },
 
@@ -589,16 +643,24 @@ export const viewer = {
     }
   },
 
-  /** 缩略图渲染（小 canvas） */
+  /** 缩略图渲染（小 canvas），经有界并发队列避免大文档一次性并发渲染过多 */
   async renderThumb(p, targetCanvas, width = 72) {
-    const vp = p.page.getViewport({ scale: width / p.baseVp.width, rotation: viewer.rotation });
-    targetCanvas.width = vp.width;
-    targetCanvas.height = vp.height;
-    await p.page.render({
-      canvasContext: targetCanvas.getContext("2d"),
-      viewport: vp,
-      intent: "thumbnail",
-    }).promise;
+    await thumbQueue.enqueue(async () => {
+      // 入队后可能已切文档/页面被回收，安全退出
+      if (!viewer.pages.includes(p)) return;
+      const vp = p.page.getViewport({ scale: width / p.baseVp.width, rotation: viewer.rotation });
+      targetCanvas.width = vp.width;
+      targetCanvas.height = vp.height;
+      try {
+        await p.page.render({
+          canvasContext: targetCanvas.getContext("2d"),
+          viewport: vp,
+          intent: "thumbnail",
+        }).promise;
+      } catch {
+        /* 已取消或渲染失败：忽略 */
+      }
+    });
   },
 
   init() {

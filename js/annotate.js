@@ -56,6 +56,7 @@ export const annot = {
   _live: null,
   _ring: null,
   _holdTimer: null,
+  _leftHoldTimer: null,
   _holdRAF: 0,
   _drawing: false,
   _pendingRight: null,
@@ -385,20 +386,38 @@ export const annot = {
         }
         }, HOLD_MS);
         annot._pendingRight = { x: e.clientX, y: e.clientY };
-      } else if (e.button === 0 && (annot.tool === "pen" || annot.tool === "marker" || annot.tool === "eraser")) {
-        if (annot.tool === "eraser") {
-          annot._eraseAt(e.clientX, e.clientY);
-          annot._drawing = "erase";
-        } else {
-          if (annot._beginDraw(e.clientX, e.clientY, false)) {
-            annot._drawing = true;
-            for (const p of viewer.pages) p.annotCanvas.classList.add("drawing");
+      } else if (e.button === 0) {
+        if (annot.tool === "pen" || annot.tool === "marker" || annot.tool === "eraser") {
+          // 已选中画笔 / 荧光笔 / 橡皮擦：左键拖拽即时画 / 擦（保持原行为）
+          if (annot.tool === "eraser") {
+            annot._eraseAt(e.clientX, e.clientY);
+            annot._drawing = "erase";
+          } else {
+            if (annot._beginDraw(e.clientX, e.clientY, false)) {
+              annot._drawing = true;
+              for (const p of viewer.pages) p.annotCanvas.classList.add("drawing");
+            }
           }
-        }
-        try {
-          area.setPointerCapture(e.pointerId);
-        } catch {
-          /* 指针已失效时忽略 */
+          try {
+            area.setPointerCapture(e.pointerId);
+          } catch {
+            /* 指针已失效时忽略 */
+          }
+        } else {
+          // 选择 / 阅读模式：左键长按即橡皮擦直擦，松开结束
+          annot._holdRingAt(e.clientX, e.clientY);
+          annot._animateRing(performance.now());
+          annot._leftHoldTimer = setTimeout(() => {
+            annot._leftHoldTimer = null;
+            annot._removeRing();
+            annot._eraseAt(e.clientX, e.clientY);
+            annot._drawing = "erase";
+            try {
+              area.setPointerCapture(e.pointerId);
+            } catch {
+              /* 指针已失效时忽略 */
+            }
+          }, HOLD_MS);
         }
       }
     });
@@ -422,6 +441,12 @@ export const annot = {
         annot._pendingRight = null;
         return;
       }
+      if (annot._leftHoldTimer) {
+        // 短按左键：撤销待触发的橡皮擦长按
+        clearTimeout(annot._leftHoldTimer);
+        annot._leftHoldTimer = null;
+        annot._removeRing();
+      }
       if (annot._drawing === true) {
         annot._drawing = false;
         annot._finishDraw();
@@ -438,6 +463,10 @@ export const annot = {
       if (annot._holdTimer) {
         clearTimeout(annot._holdTimer);
         annot._holdTimer = null;
+      }
+      if (annot._leftHoldTimer) {
+        clearTimeout(annot._leftHoldTimer);
+        annot._leftHoldTimer = null;
       }
       annot._removeRing();
       if (annot._drawing) {
@@ -799,10 +828,6 @@ async function openRecorder({ page, pos, highlightId, replaceNoteId, draft = "" 
     <div class="rec-head">
       <span class="rec-dot"></span>
       <span class="rec-title">语音笔记 · 第 ${page} 页</span>
-      <div class="rec-lang">
-        <button data-lang="zh-CN" class="active">中文</button>
-        <button data-lang="en-US">EN</button>
-      </div>
       <span class="rec-time">00:00</span>
     </div>
     <div class="rec-wave idle">${Array.from({ length: 30 }, () => "<i></i>").join("")}</div>
@@ -860,14 +885,6 @@ async function openRecorder({ page, pos, highlightId, replaceNoteId, draft = "" 
   };
   tick();
 
-  rec.querySelectorAll(".rec-lang button").forEach((b) => {
-    b.addEventListener("click", () => {
-      rec.querySelectorAll(".rec-lang button").forEach((x) => x.classList.remove("active"));
-      b.classList.add("active");
-      session.setLang(b.dataset.lang);
-    });
-  });
-
   rec.querySelector('[data-act="cancel"]').addEventListener("click", () => {
     session.cancel();
     cancelRecording();
@@ -900,7 +917,6 @@ async function openRecorder({ page, pos, highlightId, replaceNoteId, draft = "" 
   function showConfirmStep({ blob, mime, transcript, sttStatus, headText }) {
     wave.remove();
     transcriptEl.remove();
-    rec.querySelector(".rec-lang").remove();
     rec.querySelector(".rec-actions").remove();
     setRecStatus(headText, sttStatus !== "ok");
 

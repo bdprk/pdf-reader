@@ -130,6 +130,10 @@ export function loadBar(active) {
 
 const SHORTCUTS = [
   ["打开文件", "Ctrl + O"],
+  ["切换标签页", "Ctrl + Tab"],
+  ["打开新标签", "Ctrl + T"],
+  ["关闭当前标签", "Ctrl + W"],
+  ["跳到第 N 个标签", "Ctrl + 1…9"],
   ["查找", "Ctrl + F"],
   ["保存批注副本", "Ctrl + S"],
   ["撤销批注", "Ctrl + Z"],

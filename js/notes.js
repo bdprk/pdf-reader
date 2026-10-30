@@ -163,20 +163,31 @@ export const notes = {
   _play(key, audioId, row) {
     if (notes._audio && notes._audioKey === key) {
       notes._audio.pause();
+      const oldUrl = notes._audio._url;
       notes._audio = null;
       notes._audioKey = null;
+      if (oldUrl) URL.revokeObjectURL(oldUrl);
       row.querySelector("button").innerHTML = `${icon("play", { size: 13 })}播放录音`;
       return;
     }
-    notes._audio?.pause();
+    if (notes._audio) {
+      const oldUrl = notes._audio._url;
+      notes._audio.pause();
+      notes._audio = null;
+      notes._audioKey = null;
+      if (oldUrl) URL.revokeObjectURL(oldUrl);
+    }
     store.getAudio(audioId).then((a) => {
       if (!a) return toast("录音数据不存在", { type: "warn" });
-      const audio = new Audio(URL.createObjectURL(a.blob));
+      const url = URL.createObjectURL(a.blob);
+      const audio = new Audio(url);
+      audio._url = url;
       notes._audio = audio;
       notes._audioKey = key;
       audio.onended = () => {
         notes._audio = null;
         notes._audioKey = null;
+        URL.revokeObjectURL(url);
         const btn = row.querySelector("button");
         if (btn) btn.innerHTML = `${icon("play", { size: 13 })}播放录音`;
       };

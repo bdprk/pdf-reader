@@ -1315,29 +1315,6 @@ textarea {
   font-variant-numeric: tabular-nums;
   font-family: var(--font-mono);
 }
-.rec-lang {
-  display: flex;
-  gap: 2px;
-  background: var(--surface-sunken);
-  border-radius: var(--radius-control);
-  padding: 2px;
-}
-.rec-lang button {
-  height: 22px;
-  padding: 0 10px;
-  border-radius: 6px;
-  font-size: 11px;
-  color: var(--text-tertiary);
-  transition:
-    background-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard);
-}
-.rec-lang button.active {
-  background: var(--surface-overlay);
-  color: var(--text-primary);
-  box-shadow: var(--elev-raised);
-}
-
 .rec-wave {
   height: 44px;
   display: flex;

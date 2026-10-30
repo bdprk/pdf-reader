@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 use std::path::PathBuf;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 #[derive(Serialize)]
 struct PdfFile {
@@ -52,9 +52,25 @@ fn emit_open_file(app: &tauri::AppHandle, path: String) {
     }
 }
 
+/// 把已有窗口叫到最前（第二次启动时不再新开窗口）
+fn focus_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // 单实例：重复启动只唤醒已有窗口，并把参数里的 PDF 交给前端开成新标签
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            focus_main(app);
+            if let Some(f) = argv.iter().find(|a| a.to_lowercase().ends_with(".pdf")) {
+                emit_open_file(app, f.clone());
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![read_pdf])

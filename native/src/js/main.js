@@ -8,6 +8,7 @@ import { sidebar } from "./sidebar.js";
 import { search } from "./search.js";
 import { home } from "./home.js";
 import { notes } from "./notes.js";
+import { tabs } from "./tabs.js";
 import * as store from "./store.js";
 import { initTheme, toggleTheme, getTheme, toast, showMenu, showShortcuts, loadBar, closeMenus } from "./ui.js";
 import { saveAnnotatedCopy, exportNotesMarkdown } from "./export.js";
@@ -21,12 +22,55 @@ const app = {
   restored: false,
 };
 
+// 最近两个非活动文档保留解析结果，较旧标签仍可从本地库重新打开。
+const documentCache = new Map();
+async function rememberCurrentDocument() {
+  if (!app.id || !viewer.doc || !tabs.has(app.id)) return;
+  const snapshot = await viewer.suspend();
+  if (!snapshot) return;
+  const old = documentCache.get(app.id);
+  if (old) await viewer.disposeSnapshot(old.snapshot);
+  documentCache.delete(app.id);
+  documentCache.set(app.id, {
+    snapshot, bytes: app.bytes, rec: app.rec,
+    annotation: { data: annot.data, undoStack: annot.undoStack },
+    marks: sidebar.marks,
+  });
+  while (documentCache.size > 2 || [...documentCache.values()].reduce(
+    (total, entry) => total + (entry.bytes?.byteLength || 0) + entry.snapshot.memBytes, 0
+  ) > 192 * 1024 * 1024) {
+    const [id, entry] = documentCache.entries().next().value;
+    documentCache.delete(id);
+    await viewer.disposeSnapshot(entry.snapshot);
+  }
+}
+
 const saveSessionDebounced = debounce(saveSession, 600);
 const saveRecDebounced = debounce(saveRec, 800);
 
 /* ================= 打开文档 ================= */
 
 async function openDocument(bytes, name, size, lastModified, opts = {}) {
+  const id = docId(name, size, lastModified);
+
+  // 同一个文档已经在标签里：直接切过去，不重复解析（切标签时由 fromTab 跳过）
+  if (!opts.fromTab) {
+    if (app.id === id) {
+      tabs.activate(id);
+      home.hide();
+      viewer.applyLayout();
+      return;
+    }
+    if (tabs.has(id)) {
+      await switchTo(id);
+      return;
+    }
+    if (tabs.list.length >= tabs.MAX) {
+      toast(`最多同时打开 ${tabs.MAX} 个标签页，请先关掉几个`, { type: "warn" });
+      return;
+    }
+  }
+
   loadBar(true);
   try {
     // A13：录音中切文档 → 先取消录音（结果不写入新文档）
@@ -36,9 +80,11 @@ async function openDocument(bytes, name, size, lastModified, opts = {}) {
     }
     // A03：切换前把待保存的批注立即落盘
     await annot.flushSave();
+    // 切换前记住当前文档的阅读位置，切回来时原样恢复
+    captureView();
+    await rememberCurrentDocument();
 
-    const id = docId(name, size, lastModified);
-    let rec = await store.getDoc(id);
+    let rec = opts.cached?.rec || await store.getDoc(id);
     const now = Date.now();
     if (!rec) {
       rec = {
@@ -55,40 +101,59 @@ async function openDocument(bytes, name, size, lastModified, opts = {}) {
       };
     } else {
       rec.lastOpenedAt = now;
-      rec.bytes = new Blob([bytes], { type: "application/pdf" });
+      // 标签之间来回切换时字节已经在库里，避免每次都重写整份 PDF
+      if (!rec.bytes) rec.bytes = new Blob([bytes], { type: "application/pdf" });
     }
-    await store.putDoc(rec);
+    if (!opts.cached) await store.putDoc(rec);
 
     search.reset(); // A11：清掉上一文档的搜索状态
     annot.reset();
-    await annot.load(id);
     sidebar.docId = id;
-    await sidebar.loadMarks(id);
+    if (opts.cached) {
+      annot.docId = id;
+      annot.data = opts.cached.annotation.data;
+      annot.undoStack = opts.cached.annotation.undoStack;
+      sidebar.marks = opts.cached.marks;
+    } else {
+      await Promise.all([annot.load(id), sidebar.loadMarks(id)]);
+    }
     notes.reset();
 
     app.id = id;
     app.name = name;
     // pdf.js 会把 ArrayBuffer 转移给 worker 导致其失效，这里保存副本供导出使用
-    app.bytes = bytes.slice(0);
+    app.bytes = opts.cached ? opts.cached.bytes : bytes.slice(0);
     app.rec = rec;
     app.restored = false;
+
+    // 标签栏登记：新文档追加，已存在的更新
+    tabs.upsert({ id, name, size, lastModified });
+    tabs.activate(id);
 
     // A05：先让阅读区进入可见布局，再解析+布局+渲染；
     // 隐藏容器内页面高度为 0，会导致全部页面被判为可见而全量渲染
     home.hide();
-    await viewer.open(bytes);
-    rec.totalPages = viewer.totalPages;
-    await store.putDoc(rec);
+    if (opts.cached) viewer.resume(opts.cached.snapshot);
+    else await viewer.open(bytes);
+    if (rec.totalPages !== viewer.totalPages) {
+      rec.totalPages = viewer.totalPages;
+      await store.putDoc(rec);
+    }
 
     $("#doc-title").textContent = name;
     $("#doc-title").title = name;
     $("#page-total").textContent = viewer.totalPages;
     updateStatus();
 
-    await restoreSession(opts.resume || null);
+    await restoreSession(opts.resume || null, opts.view || null);
     loadBar(false);
 
-    if (!annot.data.strokes.length && !annot.data.highlights.length && !annot.data.notes.length) {
+    if (
+      !opts.fromTab &&
+      !annot.data.strokes.length &&
+      !annot.data.highlights.length &&
+      !annot.data.notes.length
+    ) {
       setTimeout(
         () =>
           toast("小提示：在页面上按住右键约半秒即可直接画画；按 ? 查看全部快捷键", {
@@ -104,10 +169,142 @@ async function openDocument(bytes, name, size, lastModified, opts = {}) {
   }
 }
 
+/* ================= 标签页 ================= */
+
+/** 把当前文档的阅读状态记到它的标签上（切走 / 关闭前调用） */
+function captureView() {
+  if (!app.id) return;
+  tabs.setView(app.id, {
+    docId: app.id,
+    page: viewer.currentPage,
+    ratio: viewer.currentRatio(),
+    zoomMode: viewer.zoomMode,
+    zoomValue: viewer.zoomValue,
+    rotation: viewer.rotation,
+    invert: app.invert,
+    viewMode: viewer.viewMode,
+    tool: annot.tool,
+    sidebarTab: sidebar.tab,
+    sidebarOpen: sidebar.open,
+    pen: annot.pen,
+    marker: annot.marker,
+  });
+}
+
+let switching = false;
+let pendingSwitch = null;
+
+/** 快速连续点击时保留最后一次选择，避免并发打开或丢失切换。 */
+async function switchTo(id) {
+  if (!tabs.has(id)) return;
+  if (switching) {
+    pendingSwitch = id;
+    return;
+  }
+  if (app.id === id) {
+    tabs.activate(id);
+    home.hide();
+    viewer.applyLayout();
+    return;
+  }
+
+  switching = true;
+  loadBar(true);
+  try {
+    const tab = tabs.get(id);
+    const cached = documentCache.get(id);
+    const rec = cached?.rec || await store.getDoc(id);
+    if (!rec?.bytes) {
+      toast("这个文档的本地副本已丢失，请重新打开文件", { type: "warn" });
+      tabs.remove(id);
+      pendingSwitch = tabs.list[0]?.id || null;
+      if (!pendingSwitch) await leaveReader();
+      return;
+    }
+    const buf = cached ? null : await rec.bytes.arrayBuffer();
+    if (cached) documentCache.delete(id);
+    await openDocument(buf, rec.name, rec.size, rec.lastModified, {
+      cached,
+      resume: rec,
+      view: tab.view || null,
+      fromTab: true,
+    });
+  } catch (e) {
+    console.error(e);
+    toast("切换文档失败：" + (e.message || "未知错误"), { type: "warn" });
+  } finally {
+    switching = false;
+    loadBar(false);
+    const next = pendingSwitch;
+    pendingSwitch = null;
+    if (next && tabs.has(next)) await switchTo(next);
+  }
+}
+
+/** 关闭标签：关的是当前文档就自动切到相邻的一个，全关完回首页 */
+async function closeTab(id) {
+  if (!tabs.has(id)) return;
+  const cached = documentCache.get(id);
+  if (cached) {
+    documentCache.delete(id);
+    await viewer.disposeSnapshot(cached.snapshot);
+  }
+  const idx = tabs.indexOf(id);
+  const wasActive = app.id === id;
+  tabs.remove(id);
+
+  if (!wasActive) {
+    if (!tabs.list.length) await leaveReader();
+    return;
+  }
+  const next = tabs.list[Math.min(idx, tabs.list.length - 1)] || null;
+  if (next) await switchTo(next.id);
+  else await leaveReader();
+}
+
+function cycleTab(dir) {
+  const n = tabs.list.length;
+  if (!n) return;
+  const i = tabs.indexOf(tabs.activeId);
+  const next = tabs.list[(((i < 0 ? 0 : i) + dir + n) % n)];
+  if (next) switchTo(next.id);
+}
+
+/** 没有打开任何文档时收尾：释放渲染资源，回首页 */
+async function leaveReader() {
+  try {
+    if (annot.isRecording()) annot.cancelRecording();
+    await annot.flushSave();
+    saveSession();
+    saveRec();
+  } catch (e) {
+    console.warn("leave reader failed", e);
+  }
+  search.reset();
+  annot.reset();
+  notes.reset();
+  sidebar.docId = null;
+  app.id = null;
+  app.name = "";
+  app.bytes = null;
+  app.rec = null;
+  app.invert = false;
+  $("#doc-title").textContent = "";
+  $("#doc-title").title = "";
+  $("#page-total").textContent = "0";
+  $("#page-input").value = 1;
+  $("#progress-fill").style.width = "0%";
+  await viewer.close();
+  home.show();
+}
+
+
 /* ================= 会话 ================= */
 
-async function restoreSession(resumeRec) {
-  let s = await store.getSession();
+async function restoreSession(resumeRec, viewSnap) {
+  // 切标签时优先用该标签自己记下的阅读状态；否则退回全局会话 / 文档记录
+  const fromTab = !!(viewSnap && viewSnap.docId === app.id);
+  let s = fromTab ? viewSnap : await store.getSession();
   let useRec = resumeRec;
   if (s && s.docId !== app.id) s = null;
   if (!s && useRec) {
@@ -118,7 +315,8 @@ async function restoreSession(resumeRec) {
   }
   if (!s) s = {};
 
-  if (s.theme) getTheme() !== s.theme && applyThemeSafe(s.theme);
+  // 主题是全局偏好，不随标签切换
+  if (!fromTab && s.theme) getTheme() !== s.theme && applyThemeSafe(s.theme);
   if (s.zoomMode) {
     viewer.setZoom(s.zoomMode === "custom" ? "custom" : s.zoomMode, s.zoomValue || 1);
   }
@@ -264,6 +462,7 @@ function clampPct(v) {
 
 function bindToolbar() {
   $("#btn-home").addEventListener("click", () => {
+    captureView();
     saveSession();
     saveRec();
     annot.cancelRecording(); // A13：回首页前释放麦克风与录音会话
@@ -367,6 +566,12 @@ function bindToolbar() {
           onClick: () => exportNotesMarkdown(app.name),
         },
         { sep: true },
+        {
+          icon: "x",
+          label: "关闭当前标签",
+          key: "Ctrl+W",
+          onClick: () => app.id && closeTab(app.id),
+        },
         { icon: "keyboard", label: "快捷键与说明", key: "?", onClick: showShortcuts },
         {
           icon: "trash",
@@ -404,6 +609,18 @@ function bindKeys() {
     const inField = /INPUT|TEXTAREA/.test(document.activeElement?.tagName || "");
     const mod = e.ctrlKey || e.metaKey;
 
+    // 标签页快捷键（输入框内也照常生效）
+    if (mod && e.key === "Tab") {
+      e.preventDefault();
+      cycleTab(e.shiftKey ? -1 : 1);
+      return;
+    }
+    if (mod && (e.key === "w" || e.key === "W")) {
+      e.preventDefault();
+      if (tabs.activeId) closeTab(tabs.activeId);
+      return;
+    }
+
     // A14：输入框/文本域内保持原生编辑行为——Ctrl+Z 撤销文字，不触发批注撤销
     if (inField) {
       if (mod && e.key.toLowerCase() === "o") {
@@ -438,6 +655,19 @@ function bindKeys() {
     if (mod && e.key.toLowerCase() === "z") {
       e.preventDefault();
       annot.undo(); // 仅在非输入焦点时作为批注撤销
+      return;
+    }
+    if (mod && e.key.toLowerCase() === "t") {
+      e.preventDefault();
+      $("#file-input").click();
+      return;
+    }
+    if (mod && /^[1-9]$/.test(e.key)) {
+      const t = tabs.list[+e.key - 1];
+      if (t) {
+        e.preventDefault();
+        switchTo(t.id);
+      }
       return;
     }
     if (e.key === "Escape") {
@@ -558,6 +788,12 @@ async function boot() {
   bindTopbarAutohide();
   applyTopbarMode(localStorage.getItem(TOPBAR_KEY) || "docked");
 
+  tabs.init({
+    onSwitch: (id) => switchTo(id),
+    onNew: () => $("#file-input").click(),
+    onClose: (id) => closeTab(id),
+  });
+
   onViewer("pageChange", () => {
     updateStatus();
     saveSessionDebounced();
@@ -607,7 +843,39 @@ async function boot() {
   home.onOpen = (bytes, name, size, lastModified, opts) =>
     openDocument(bytes, name, size, lastModified, opts);
 
-  // 会话恢复：自动打开上次文档
+  // 标签组恢复：上次开着的标签原样回来（只存 id，字节按需从本地库读）
+  try {
+    const saved = tabs.restoreSaved();
+    if (saved.ids.length) {
+      const items = [];
+      for (const id of saved.ids) {
+        const rec = await store.getDoc(id);
+        if (rec?.bytes)
+          items.push({
+            id,
+            name: rec.name,
+            size: rec.size,
+            lastModified: rec.lastModified,
+            view: null,
+          });
+      }
+      tabs.setList(items);
+      const target = items.find((t) => t.id === saved.activeId) || items[0];
+      if (target) {
+        const rec = await store.getDoc(target.id);
+        const buf = await rec.bytes.arrayBuffer();
+        await openDocument(buf, rec.name, rec.size, rec.lastModified, {
+          resume: rec,
+          fromTab: true,
+        });
+        return;
+      }
+    }
+  } catch (e) {
+    console.warn("tab restore failed", e);
+  }
+
+  // 会话恢复（没有标签记录时）：自动打开上次文档
   try {
     const s = await store.getSession();
     if (s?.docId) {

@@ -1,6 +1,8 @@
 <!DOCTYPE html>
 <html lang="zh-CN" data-theme="light">
 <head>
+<script>try{localStorage.setItem("__boot","booted "+new Date().toISOString())}catch(e){}</script>
+
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>PDF 阅读器 · 论文阅读与批注</title>
@@ -54,7 +56,7 @@
     <footer class="home-foot">
       <span><kbd>Ctrl</kbd>+<kbd>O</kbd> 打开文件</span>
       <span><kbd>?</kbd> 快捷键</span>
-      <span>页面上按住右键 = 画画</span>
+      <span>左键拖动选字，按住右键画画，顶部工具栏切换橡皮</span>
     </footer>
   </section>
 
@@ -69,12 +71,18 @@
         <button id="btn-notes" class="icon-btn" title="笔记旁注栏 (N)" data-icon="note"></button>
       </div>
       <span id="doc-title" class="doc-title"></span>
+      <div id="status-pill">
+        <input id="page-input" type="number" min="1" value="1" title="跳转到页码" />
+        <span>/</span>
+        <span id="page-total">1</span>
+        <div class="progress"><i id="progress-fill"></i></div>
+      </div>
       <div class="tb-group">
         <button id="btn-zoom-out" class="icon-btn sm" title="缩小 (-)" data-icon="zoomOut"></button>
         <button id="zoom-label" class="zoom-label" title="实际大小 (0)">100%</button>
         <button id="btn-zoom-in" class="icon-btn sm" title="放大 (+)" data-icon="zoomIn"></button>
         <span class="tb-sep"></span>
-        <button id="btn-fit-width" class="icon-btn" data-zoom="width" title="适应宽度 (1)" data-icon="fitWidth"></button>
+        <button id="btn-fit-width" class="icon-btn" data-zoom="width" title="舒适阅读宽度 (1)" data-icon="fitWidth"></button>
         <button id="btn-fit-page" class="icon-btn" data-zoom="page" title="适应页面 (2)" data-icon="fitPage"></button>
       </div>
       <div class="tb-group">
@@ -82,6 +90,7 @@
         <button id="btn-bookmark" class="icon-btn" title="添加书签 (B)" data-icon="bookmark"></button>
         <button id="btn-voice" class="icon-btn" title="语音笔记 (V)" data-icon="mic"></button>
         <button id="btn-annot-toggle" class="icon-btn" title="批注工具盘" data-icon="pen"></button>
+        <button id="status-eraser" class="status-tool" type="button" aria-pressed="false" title="橡皮擦：擦除手绘批注"><span data-icon="eraser" aria-hidden="true"></span><span>橡皮</span></button>
       </div>
       <span class="tb-sep"></span>
       <button id="btn-save-copy" class="btn primary sm" title="保存批注副本 (Ctrl+S)">保存副本</button>
@@ -89,6 +98,12 @@
       <button class="icon-btn js-theme-btn" title="切换主题 (D)"></button>
       <button id="btn-topbar-collapse" class="icon-btn" title="专注阅读：收起工具栏 (T)" data-icon="chevUp"></button>
     </header>
+
+    <!-- 文档标签栏：同一窗口内切换多个 PDF（不再多开窗口） -->
+    <nav id="tabbar" aria-label="已打开的文档" hidden>
+      <div id="tab-list" class="tab-list" role="tablist"></div>
+      <button id="tab-new" class="tab-new" type="button" title="打开新文档 (Ctrl+T)" data-icon="plus"></button>
+    </nav>
 
     <!-- 阅读主体（侧栏 / 正文 / 旁注栏 / 浮层的定位容器） -->
     <div id="reader-body">
@@ -140,7 +155,7 @@
           <button class="tool-btn" data-act="hide" title="隐藏 / 显示全部批注" data-icon="eye"></button>
           <button class="tool-btn" data-act="close" title="收起工具盘" data-icon="x" style="margin-left:auto"></button>
         </div>
-        <div class="ab-hint">按住<kbd>右键</kbd>随时开画，松开成笔；批注自动保存在本机。</div>
+        <div class="ab-hint">按住<kbd>右键</kbd>随时开画，松开成笔；阅读模式下左键拖动选字；顶部可切换橡皮擦。</div>
       </div>
 
       <!-- 搜索面板 -->
@@ -161,14 +176,6 @@
             <button id="search-close" class="icon-btn sm" title="关闭 (Esc)" data-icon="x"></button>
           </div>
         </div>
-      </div>
-
-      <!-- 状态胶囊 -->
-      <div id="status-pill">
-        <input id="page-input" type="number" min="1" value="1" title="跳转到页码" />
-        <span>/</span>
-        <span id="page-total">1</span>
-        <div class="progress"><i id="progress-fill"></i></div>
       </div>
 
       <!-- 顶栏热区与召回把手（自动隐藏 / 专注模式） -->

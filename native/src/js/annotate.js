@@ -142,6 +142,12 @@ export const annot = {
     const W = p.el.clientWidth;
     const H = p.el.clientHeight;
     if (!W || !H) return;
+    // 离屏且没有页面位图时不保留整页批注画布；页面重画后会重新绘制。
+    if (!p.renderedKey && !p.renderTask && annot._live?.page !== p.index) {
+      canvas.width = 0;
+      canvas.height = 0;
+      return;
+    }
     // A06：本页没有任何批注（也无进行中的笔画）时不分配整页位图
     const hasContent =
       annot.visible &&
@@ -158,14 +164,15 @@ export const annot = {
       annot._renderPins(p);
       return;
     }
-    if (canvas.width !== Math.round(W * DPR) || canvas.height !== Math.round(H * DPR)) {
-      canvas.width = Math.round(W * DPR);
-      canvas.height = Math.round(H * DPR);
+    const pixelScale = Math.min(DPR, Math.sqrt(16_000_000 / (W * H)));
+    if (canvas.width !== Math.round(W * pixelScale) || canvas.height !== Math.round(H * pixelScale)) {
+      canvas.width = Math.round(W * pixelScale);
+      canvas.height = Math.round(H * pixelScale);
     }
     canvas.style.width = W + "px";
     canvas.style.height = H + "px";
     const ctx = p.annotCtx;
-    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.setTransform(pixelScale, 0, 0, pixelScale, 0, 0);
     ctx.clearRect(0, 0, W, H);
 
     for (const s of annot.data.strokes) {
@@ -280,6 +287,8 @@ export const annot = {
   },
 
   _beginDraw(clientX, clientY, viaRight) {
+    // 橡皮绝不创建带颜色的笔画，包括右键快捷绘画入口。
+    if (annot.tool === "eraser") return false;
     const tool = viaRight ? annot._lastDrawTool || "pen" : annot.tool;
     const p = viewer.pageAtPoint(clientX, clientY);
     if (!p) return false;
@@ -343,7 +352,7 @@ export const annot = {
       const pts = s.points;
       let hit = false;
       for (let j = 0; j < pts.length - 1 && !hit; j++) {
-        if (distSeg(pt, pts[j], pts[j + 1]) < thresh) hit = true;
+        if (distSeg([pt.x, pt.y], pts[j], pts[j + 1]) < thresh) hit = true;
       }
       if (!hit && pts.length === 1 && Math.hypot(pt.x - pts[0][0], pt.y - pts[0][1]) < thresh) hit = true;
       if (hit) {
@@ -367,6 +376,14 @@ export const annot = {
     area.addEventListener("pointerdown", (e) => {
       if (e.target.closest("input, textarea, button, .note-pin")) return;
 
+      if (annot.tool === "eraser" && (e.button === 0 || e.button === 2)) {
+        e.preventDefault();
+        annot._eraseAt(e.clientX, e.clientY);
+        annot._drawing = "erase";
+        try { area.setPointerCapture(e.pointerId); } catch { /* 指针已结束 */ }
+        return;
+      }
+
       if (e.button === 2) {
         // 右键：长按进入画画；短按弹出菜单
         annot._holdRingAt(e.clientX, e.clientY);
@@ -385,20 +402,23 @@ export const annot = {
         }
         }, HOLD_MS);
         annot._pendingRight = { x: e.clientX, y: e.clientY };
-      } else if (e.button === 0 && (annot.tool === "pen" || annot.tool === "marker" || annot.tool === "eraser")) {
-        if (annot.tool === "eraser") {
-          annot._eraseAt(e.clientX, e.clientY);
-          annot._drawing = "erase";
-        } else {
-          if (annot._beginDraw(e.clientX, e.clientY, false)) {
-            annot._drawing = true;
-            for (const p of viewer.pages) p.annotCanvas.classList.add("drawing");
+      } else if (e.button === 0) {
+        if (annot.tool === "pen" || annot.tool === "marker" || annot.tool === "eraser") {
+          // 已选中画笔 / 荧光笔 / 橡皮擦：左键拖拽即时画 / 擦（保持原行为）
+          if (annot.tool === "eraser") {
+            annot._eraseAt(e.clientX, e.clientY);
+            annot._drawing = "erase";
+          } else {
+            if (annot._beginDraw(e.clientX, e.clientY, false)) {
+              annot._drawing = true;
+              for (const p of viewer.pages) p.annotCanvas.classList.add("drawing");
+            }
           }
-        }
-        try {
-          area.setPointerCapture(e.pointerId);
-        } catch {
-          /* 指针已失效时忽略 */
+          try {
+            area.setPointerCapture(e.pointerId);
+          } catch {
+            /* 指针已失效时忽略 */
+          }
         }
       }
     });
@@ -601,13 +621,13 @@ export const annot = {
 
   setTool(tool) {
     annot.tool = tool;
-    if (tool !== "select") annot._lastDrawTool = tool;
+    if (tool === "pen" || tool === "marker") annot._lastDrawTool = tool;
     for (const p of viewer.pages) {
       p.annotCanvas.classList.toggle("drawing", tool === "pen" || tool === "marker" || tool === "eraser");
     }
     // 工具盘随工具显隐
     const bar = $("#annot-bar");
-    if (bar) bar.hidden = tool === "select";
+    if (bar) bar.hidden = tool === "select" || tool === "eraser";
     $("#btn-annot-toggle")?.classList.toggle("active", tool !== "select");
     annot._syncToolUI();
   },
@@ -621,6 +641,13 @@ export const annot = {
   },
 
   _syncToolUI() {
+    const eraser = $("#status-eraser");
+    if (eraser) {
+      const active = annot.tool === "eraser";
+      eraser.classList.toggle("active", active);
+      eraser.setAttribute("aria-pressed", String(active));
+      eraser.title = active ? "橡皮擦已开启，点击恢复选字" : "橡皮擦：擦除手绘批注";
+    }
     $$("#annot-bar [data-tool]").forEach((b) => {
       b.classList.toggle("active", b.dataset.tool === annot.tool);
     });
@@ -636,6 +663,9 @@ export const annot = {
   },
 
   init() {
+    $("#status-eraser")?.addEventListener("click", () => {
+      annot.setTool(annot.tool === "eraser" ? "select" : "eraser");
+    });
     annot._bindPointer();
     annot._bindBar();
     onViewer("annotRedraw", (p) => annot.redrawPage(p));
@@ -799,10 +829,6 @@ async function openRecorder({ page, pos, highlightId, replaceNoteId, draft = "" 
     <div class="rec-head">
       <span class="rec-dot"></span>
       <span class="rec-title">语音笔记 · 第 ${page} 页</span>
-      <div class="rec-lang">
-        <button data-lang="zh-CN" class="active">中文</button>
-        <button data-lang="en-US">EN</button>
-      </div>
       <span class="rec-time">00:00</span>
     </div>
     <div class="rec-wave idle">${Array.from({ length: 30 }, () => "<i></i>").join("")}</div>
@@ -860,14 +886,6 @@ async function openRecorder({ page, pos, highlightId, replaceNoteId, draft = "" 
   };
   tick();
 
-  rec.querySelectorAll(".rec-lang button").forEach((b) => {
-    b.addEventListener("click", () => {
-      rec.querySelectorAll(".rec-lang button").forEach((x) => x.classList.remove("active"));
-      b.classList.add("active");
-      session.setLang(b.dataset.lang);
-    });
-  });
-
   rec.querySelector('[data-act="cancel"]').addEventListener("click", () => {
     session.cancel();
     cancelRecording();
@@ -900,7 +918,6 @@ async function openRecorder({ page, pos, highlightId, replaceNoteId, draft = "" 
   function showConfirmStep({ blob, mime, transcript, sttStatus, headText }) {
     wave.remove();
     transcriptEl.remove();
-    rec.querySelector(".rec-lang").remove();
     rec.querySelector(".rec-actions").remove();
     setRecStatus(headText, sttStatus !== "ok");
 
