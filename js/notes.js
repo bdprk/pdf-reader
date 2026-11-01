@@ -4,7 +4,7 @@
    - 语音笔记与高亮笔记统一列出；切换文档后随 annot 数据刷新
 */
 
-import { $, el, debounce, fmtTime } from "./util.js";
+import { $, el, debounce } from "./util.js";
 import { icon } from "./icons.js";
 import { viewer } from "./viewer.js";
 import { annot } from "./annotate.js";
@@ -20,8 +20,11 @@ export const notes = {
     $("#notes-close").addEventListener("click", () => notes.close());
     $("#notes-filter").addEventListener("input", debounce(() => notes.render(), 200));
     $("#notes-panel").addEventListener("pointerdown", (e) => e.stopPropagation());
+    // 旁注栏顶部「写笔记」：不经过麦克风，直接打字
+    $("#notes-new")?.addEventListener("click", () => annot.startTextNote());
 
-    annot.onPinActivated = (id) => notes.revealNote("note", id);
+    annot.onPinActivated = (kind, id) => notes.revealNote(kind, id);
+    annot.onNoteSaved = (kind, id) => notes.revealNote(kind, id);
     annot.onNotesChanged = () => notes.render();
     annot.openNotesPanel = () => notes.show();
   },
@@ -47,15 +50,9 @@ export const notes = {
     $("#btn-notes")?.classList.remove("active");
   },
 
+  /** 条目顺序与编号由 annot.indexEntries() 统一给出（页面锚点、导出用的是同一套） */
   entries() {
-    const out = [];
-    for (const n of annot.data.notes) {
-      out.push({ kind: "note", id: n.id, page: n.page, text: n.text || "", quote: "", audioId: n.audioId || null, t: n.t || 0 });
-    }
-    for (const h of annot.data.highlights) {
-      out.push({ kind: "hl", id: h.id, page: h.page, text: h.note || "", quote: h.text || "", audioId: h.audioId || null, t: h.t || 0 });
-    }
-    return out.sort((a, b) => a.page - b.page || a.t - b.t);
+    return annot.indexEntries();
   },
 
   render() {
@@ -65,7 +62,13 @@ export const notes = {
     const q = ($("#notes-filter").value || "").trim().toLowerCase();
     const all = notes.entries();
     const items = q
-      ? all.filter((e) => e.text.toLowerCase().includes(q) || e.quote.toLowerCase().includes(q) || String(e.page) === q)
+      ? all.filter(
+          (e) =>
+            e.text.toLowerCase().includes(q) ||
+            e.quote.toLowerCase().includes(q) ||
+            String(e.page) === q ||
+            `#${e.num}` === q
+        )
       : all;
     $("#notes-count").textContent = `${items.length}${q ? "/" + all.length : ""} 条`;
     if (!items.length) {
@@ -75,7 +78,7 @@ export const notes = {
           "pane-empty",
           all.length
             ? "没有匹配的笔记"
-            : "还没有文字笔记<br>选中正文 → 「语音」按钮，或按 V 开始语音转文字"
+            : "还没有笔记<br>按 <b>M</b> 或点上方「写笔记」直接打字；<br>选中正文后可以点「笔记」"
         )
       );
       return;
@@ -90,16 +93,19 @@ export const notes = {
     card.dataset.page = e.page;
 
     const head = el("div", "nc-head");
+    const kindLabel = e.kind === "hl" ? "高亮笔记" : e.audioId ? "语音笔记" : "文字笔记";
     head.innerHTML = `
+      <span class="nc-num">#${e.num}</span>
       <span class="nc-page"></span>
-      <span class="nc-kind">${e.kind === "hl" ? "高亮" : "语音笔记"}</span>
-      <span class="nc-time">${e.t ? fmtTime(e.t) : ""}</span>
+      <span class="nc-kind">${kindLabel}</span>
       <span class="nc-tools">
         <button class="icon-btn sm" data-act="locate" title="定位到原文">${icon("search", { size: 13 })}</button>
+        <button class="icon-btn sm" data-act="cite" title="复制引用（带页码与编号）">${icon("quote", { size: 13 })}</button>
         <button class="icon-btn sm" data-act="copy" title="复制文字">${icon("copy", { size: 13 })}</button>
         <button class="icon-btn sm" data-act="delete" title="删除（Ctrl+Z 可撤销）">${icon("trash", { size: 13 })}</button>
       </span>`;
     head.querySelector(".nc-page").textContent = `第 ${e.page} 页`;
+    if (e.t) card.title = `创建于 ${new Date(e.t).toLocaleString("zh-CN")}`;
     card.appendChild(head);
 
     if (e.quote) {
@@ -109,7 +115,7 @@ export const notes = {
     }
 
     const ta = el("textarea", "nc-text");
-    ta.placeholder = e.kind === "hl" ? "写下你的想法…" : "（无文字，可手动补充）";
+    ta.placeholder = e.kind === "hl" || !e.audioId ? "写下你的想法…" : "（无转写文字，可手动补充）";
     ta.rows = e.kind === "hl" ? 2 : 4;
     ta.value = e.text;
     ta.addEventListener("input", debounce(() => {
@@ -137,6 +143,18 @@ export const notes = {
     }
 
     head.querySelector('[data-act="locate"]').addEventListener("click", () => notes.locate(e));
+    head.querySelector('[data-act="cite"]').addEventListener("click", async () => {
+      const doc = (annot.docName || "当前文档").replace(/\.pdf$/i, "");
+      const parts = [`《${doc}》第 ${e.page} 页 [#${e.num}]`];
+      if (e.quote) parts.push(`原文：「${e.quote}」`);
+      if (e.text) parts.push(`笔记：${e.text}`);
+      try {
+        await navigator.clipboard.writeText(parts.join(" "));
+        toast(`已复制引用 #${e.num}`, { type: "success" });
+      } catch {
+        toast("复制失败", { type: "warn" });
+      }
+    });
     head.querySelector('[data-act="copy"]').addEventListener("click", async () => {
       const text = [e.quote, e.text].filter(Boolean).join("\n");
       if (!text) return toast("没有可复制的文字", { type: "warn" });
@@ -150,7 +168,7 @@ export const notes = {
     head.querySelector('[data-act="delete"]').addEventListener("click", () => {
       if (e.kind === "note") {
         annot.deleteNote(e.id);
-        toast("已删除语音笔记（Ctrl+Z 可撤销）");
+        toast("已删除笔记（Ctrl+Z 可撤销）");
       } else {
         annot.deleteHighlight(e.id);
         toast("已删除高亮（Ctrl+Z 可撤销）");

@@ -4,7 +4,6 @@ import { $, el, clamp, debounce } from "./util.js";
 import { icon } from "./icons.js";
 import { viewer, layoutTextItems, onViewer } from "./viewer.js";
 import { annot } from "./annotate.js";
-import { voice } from "./voice.js";
 import * as store from "./store.js";
 import { toast } from "./ui.js";
 
@@ -25,7 +24,6 @@ export const search = {
     $("#search-close").addEventListener("click", () => search.closePanel());
     $("#search-prev").addEventListener("click", () => search.go(-1));
     $("#search-next").addEventListener("click", () => search.go(1));
-    $("#search-mic").addEventListener("click", () => search.voiceSearch());
 
     input.addEventListener("input", debounce(() => search.run(input.value), 300));
     input.addEventListener("keydown", (e) => {
@@ -111,9 +109,14 @@ export const search = {
     $("#search-count").textContent = "检索中…";
     const needle = search.query.toLowerCase();
 
+    const total = viewer.pages.length;
+    let scanned = 0;
     for (const p of viewer.pages) {
       if (myRun !== search._runId) return; // 已有更新的查询接管
-      if (!p.textContent) p.textContent = p.page.getTextContent();
+      // 渲染过的页本来就有文本（文本层要用），保留；只有本次检索临时读出来的
+      // 文本在扫完立刻放掉，否则整本文本会常驻内存。
+      const hadText = !!p.textContent;
+      if (!hadText) p.textContent = p.page.getTextContent();
       let tc;
       try {
         tc = await p.textContent;
@@ -146,6 +149,9 @@ export const search = {
         search.hits.push({ page: p.index, item, c: idx - starts[item], start: idx, end: idx + needle.length });
         idx = hay.indexOf(needle, idx + needle.length);
       }
+      if (!hadText && !viewer._activePages?.has(p)) p.textContent = null;
+      scanned++;
+      if ((scanned & 15) === 0) $("#search-count").textContent = `检索中… ${scanned}/${total}`;
       if (search.hits.length > 2000) break; // 防御：超长文档
     }
     if (myRun !== search._runId) return;
@@ -228,7 +234,9 @@ export const search = {
   },
 
   redrawPageMarks(p) {
+    const rects = search.hitRects(p);
     if (!p.searchLayer) {
+      if (!rects.length) return; // 这一页没有命中：连层都不建，省 797 个空 div
       p.searchLayer = el("div", "");
       p.searchLayer.style.cssText =
         "position:absolute;inset:0;z-index:5;pointer-events:none;overflow:hidden";
@@ -236,51 +244,13 @@ export const search = {
     }
     const layer = p.searchLayer;
     layer.innerHTML = "";
-    for (const r of search.hitRects(p)) {
+    for (const r of rects) {
       const d = el("div", "");
       d.style.cssText = `position:absolute;left:${r.x * 100}%;top:${r.y * 100}%;width:${r.w * 100}%;height:${r.h * 100}%;
         background:${r.current ? "rgba(240,169,60,0.85)" : "rgba(240,185,92,0.45)"};border-radius:2px`;
       if (r.current) d.style.outline = "1.5px solid rgba(200,130,20,0.9)";
       layer.appendChild(d);
     }
-  },
-
-  voiceSearch() {
-    // 正在语音搜索时再次点击 → 停止
-    if (search._vs) {
-      search._vs.stop();
-      search._vs = null;
-      $("#search-mic").classList.remove("active");
-      return;
-    }
-    if (!voice.sttSupported) {
-      toast("当前浏览器不支持语音输入", { type: "warn" });
-      return;
-    }
-    const btn = $("#search-mic");
-    btn.classList.add("active");
-    const s = voice.transcribe({
-      onInterim: (t) => {
-        $("#search-input").value = t;
-      },
-      onFinal: (t) => {
-        $("#search-input").value = t;
-        search.run(t);
-        search._vs = null;
-        btn.classList.remove("active");
-      },
-      onEnd: () => {
-        search._vs = null;
-        btn.classList.remove("active");
-      },
-    });
-    if (!s) {
-      btn.classList.remove("active");
-      toast("语音识别启动失败", { type: "warn" });
-      return;
-    }
-    search._vs = s;
-    toast("正在聆听…直接说话即可搜索");
   },
 
   /* ================= 选区工具条 ================= */
@@ -354,7 +324,7 @@ export const search = {
       });
     });
     tb.appendChild(el("span", "st-sep"));
-    addBtn(icon("mic", { size: 15 }) + "<span>语音</span>", "语音笔记", async () => {
+    addBtn(icon("note", { size: 15 }) + "<span>笔记</span>", "在选中处写文字笔记（打字）", () => {
       let first = null;
       for (const g of mergedGroups) {
         const hl = annot.addHighlight(g.rects, search._lastHlColor ?? 0, text, g.page);
@@ -362,7 +332,7 @@ export const search = {
       }
       search.hideSelToolbar();
       getSelection()?.removeAllRanges();
-      if (first) annot.startVoiceNote({ highlightId: first.id });
+      if (first) annot.startTextNote({ highlightId: first.id });
     });
 
     tb.hidden = false;
@@ -394,10 +364,10 @@ export const search = {
       </div>
       <div class="hl-quote"></div>
       <audio class="np-audio" controls preload="none"></audio>
-      <textarea class="np-text" placeholder="写下你的想法…（也可用语音）"></textarea>
+      <textarea class="np-text" placeholder="写下你的想法…"></textarea>
       <div class="hl-colors"></div>
       <div class="np-actions">
-        <button class="btn ghost sm" data-act="voice">${icon("mic", { size: 14 })}语音</button>
+        <button class="btn ghost sm" data-act="cite">${icon("quote", { size: 14 })}引用</button>
         <button class="btn ghost sm" data-act="delete" style="color:var(--neg-text)">${icon("trash", { size: 14 })}删除</button>
         <button class="btn primary sm" data-act="done">完成</button>
       </div>`;
@@ -444,9 +414,19 @@ export const search = {
       search.closeHighlightPop();
       toast("已删除高亮（Ctrl+Z 可撤销）");
     });
-    pop.querySelector('[data-act="voice"]').addEventListener("click", () => {
-      search.closeHighlightPop();
-      annot.startVoiceNote({ highlightId: h.id });
+    pop.querySelector('[data-act="cite"]').addEventListener("click", async () => {
+      const num = annot.numberOf("hl", h.id);
+      const doc = (annot.docName || "当前文档").replace(/\.pdf$/i, "");
+      const parts = [`《${doc}》第 ${h.page} 页${num ? ` [#${num}]` : ""}`];
+      if (h.text) parts.push(`原文：「${h.text}」`);
+      const note = ta.value.trim();
+      if (note) parts.push(`笔记：${note}`);
+      try {
+        await navigator.clipboard.writeText(parts.join(" "));
+        toast("已复制引用（带页码与编号）", { type: "success" });
+      } catch {
+        toast("复制失败", { type: "warn" });
+      }
     });
     document.body.appendChild(pop);
     const w = pop.offsetWidth;

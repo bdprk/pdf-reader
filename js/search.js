@@ -4,7 +4,6 @@ import { $, el, clamp, debounce } from "./util.js";
 import { icon } from "./icons.js";
 import { viewer, layoutTextItems, onViewer } from "./viewer.js";
 import { annot } from "./annotate.js";
-import { voice } from "./voice.js";
 import * as store from "./store.js";
 import { toast } from "./ui.js";
 
@@ -245,44 +244,6 @@ export const search = {
     }
   },
 
-  voiceSearch() {
-    // 正在语音搜索时再次点击 → 停止
-    if (search._vs) {
-      search._vs.stop();
-      search._vs = null;
-      $("#search-mic").classList.remove("active");
-      return;
-    }
-    if (!voice.sttSupported) {
-      toast("当前浏览器不支持语音输入", { type: "warn" });
-      return;
-    }
-    const btn = $("#search-mic");
-    btn.classList.add("active");
-    const s = voice.transcribe({
-      onInterim: (t) => {
-        $("#search-input").value = t;
-      },
-      onFinal: (t) => {
-        $("#search-input").value = t;
-        search.run(t);
-        search._vs = null;
-        btn.classList.remove("active");
-      },
-      onEnd: () => {
-        search._vs = null;
-        btn.classList.remove("active");
-      },
-    });
-    if (!s) {
-      btn.classList.remove("active");
-      toast("语音识别启动失败", { type: "warn" });
-      return;
-    }
-    search._vs = s;
-    toast("正在聆听…直接说话即可搜索");
-  },
-
   /* ================= 选区工具条 ================= */
 
   showSelToolbar(sel) {
@@ -354,6 +315,16 @@ export const search = {
       });
     });
     tb.appendChild(el("span", "st-sep"));
+    addBtn(icon("note", { size: 15 }) + "<span>笔记</span>", "在选中处写文字笔记（打字）", () => {
+      let first = null;
+      for (const g of mergedGroups) {
+        const hl = annot.addHighlight(g.rects, search._lastHlColor ?? 0, text, g.page);
+        if (!first) first = hl;
+      }
+      search.hideSelToolbar();
+      getSelection()?.removeAllRanges();
+      if (first) annot.startTextNote({ highlightId: first.id });
+    });
     addBtn(icon("mic", { size: 15 }) + "<span>语音</span>", "语音笔记", async () => {
       let first = null;
       for (const g of mergedGroups) {
@@ -394,10 +365,11 @@ export const search = {
       </div>
       <div class="hl-quote"></div>
       <audio class="np-audio" controls preload="none"></audio>
-      <textarea class="np-text" placeholder="写下你的想法…（也可用语音）"></textarea>
+      <textarea class="np-text" placeholder="写下你的想法…"></textarea>
       <div class="hl-colors"></div>
       <div class="np-actions">
         <button class="btn ghost sm" data-act="voice">${icon("mic", { size: 14 })}语音</button>
+        <button class="btn ghost sm" data-act="cite">${icon("quote", { size: 14 })}引用</button>
         <button class="btn ghost sm" data-act="delete" style="color:var(--neg-text)">${icon("trash", { size: 14 })}删除</button>
         <button class="btn primary sm" data-act="done">完成</button>
       </div>`;
@@ -447,6 +419,20 @@ export const search = {
     pop.querySelector('[data-act="voice"]').addEventListener("click", () => {
       search.closeHighlightPop();
       annot.startVoiceNote({ highlightId: h.id });
+    });
+    pop.querySelector('[data-act="cite"]').addEventListener("click", async () => {
+      const num = annot.numberOf("hl", h.id);
+      const doc = (annot.docName || "当前文档").replace(/\.pdf$/i, "");
+      const parts = [`《${doc}》第 ${h.page} 页${num ? ` [#${num}]` : ""}`];
+      if (h.text) parts.push(`原文：「${h.text}」`);
+      const note = ta.value.trim();
+      if (note) parts.push(`笔记：${note}`);
+      try {
+        await navigator.clipboard.writeText(parts.join(" "));
+        toast("已复制引用（带页码与编号）", { type: "success" });
+      } catch {
+        toast("复制失败", { type: "warn" });
+      }
     });
     document.body.appendChild(pop);
     const w = pop.offsetWidth;

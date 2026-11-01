@@ -1,9 +1,9 @@
 /* PDF 阅读器 · 主编排：打开流程 / 会话恢复 / 快捷键 / 工具栏 */
 
-import { $, $$, el, docId, debounce, download, fmtBytes } from "./util.js";
+import { $, $$, el, docId, debounce, download, fmtBytes, mark } from "./util.js";
 import { icon } from "./icons.js";
 import { viewer, onViewer } from "./viewer.js";
-import { annot } from "./annotate.js";
+import { annot, closeTextNoteEditor } from "./annotate.js";
 import { sidebar } from "./sidebar.js";
 import { search } from "./search.js";
 import { home } from "./home.js";
@@ -46,6 +46,17 @@ async function rememberCurrentDocument() {
 }
 
 const saveSessionDebounced = debounce(saveSession, 600);
+
+/**
+ * 导出用的原始字节。优先用内存里的（旧路径/小文件），否则从本地库按需读一次。
+ * 这条路径的存在让「打开多个标签」不再等于「内存里堆多份 PDF」。
+ */
+async function sourceBytes() {
+  if (app.bytes) return app.bytes;
+  const rec = app.rec || (app.id ? await store.getDoc(app.id) : null);
+  if (!rec?.bytes) return null;
+  return new Uint8Array(await rec.bytes.arrayBuffer());
+}
 const saveRecDebounced = debounce(saveRec, 800);
 
 /* ================= 打开文档 ================= */
@@ -72,6 +83,7 @@ async function openDocument(bytes, name, size, lastModified, opts = {}) {
   }
 
   loadBar(true);
+  mark("doc:begin");
   try {
     // A13：录音中切文档 → 先取消录音（结果不写入新文档）
     if (annot.isRecording()) {
@@ -79,10 +91,9 @@ async function openDocument(bytes, name, size, lastModified, opts = {}) {
       toast("已取消录音", { type: "info" });
     }
     // A03：切换前把待保存的批注立即落盘
-    await annot.flushSave();
     // 切换前记住当前文档的阅读位置，切回来时原样恢复
     captureView();
-    await rememberCurrentDocument();
+    await Promise.all([annot.flushSave(), rememberCurrentDocument()]);
 
     let rec = opts.cached?.rec || await store.getDoc(id);
     const now = Date.now();
@@ -104,7 +115,8 @@ async function openDocument(bytes, name, size, lastModified, opts = {}) {
       // 标签之间来回切换时字节已经在库里，避免每次都重写整份 PDF
       if (!rec.bytes) rec.bytes = new Blob([bytes], { type: "application/pdf" });
     }
-    if (!opts.cached) await store.putDoc(rec);
+    // 落库只写一次：这条记录里带着整份 PDF 的 Blob，先写一遍再补 totalPages 等于
+    // 每次打开都把 30MB 的字节重写两遍。解析完拿到 totalPages 后在下面统一写。
 
     search.reset(); // A11：清掉上一文档的搜索状态
     annot.reset();
@@ -121,8 +133,11 @@ async function openDocument(bytes, name, size, lastModified, opts = {}) {
 
     app.id = id;
     app.name = name;
-    // pdf.js 会把 ArrayBuffer 转移给 worker 导致其失效，这里保存副本供导出使用
-    app.bytes = opts.cached ? opts.cached.bytes : bytes.slice(0);
+    annot.docName = name;
+    // pdf.js 会把 ArrayBuffer 转移给 worker 导致其失效。以前这里再存一份完整副本
+    // 供导出使用，等于每个打开的标签常驻一整份 PDF（30MB 的论文 × 多个标签）。
+    // 现在改为导出时按需从本地库（IndexedDB 里的 Blob）取，标签只保留解析结果。
+    app.bytes = opts.cached?.bytes || null;
     app.rec = rec;
     app.restored = false;
 
@@ -133,20 +148,26 @@ async function openDocument(bytes, name, size, lastModified, opts = {}) {
     // A05：先让阅读区进入可见布局，再解析+布局+渲染；
     // 隐藏容器内页面高度为 0，会导致全部页面被判为可见而全量渲染
     home.hide();
-    if (opts.cached) viewer.resume(opts.cached.snapshot);
-    else await viewer.open(bytes);
-    if (rec.totalPages !== viewer.totalPages) {
-      rec.totalPages = viewer.totalPages;
-      await store.putDoc(rec);
-    }
-
+    // 标题立刻换成新文档：用户先看到"已经切过去了"，位图随后补上
     $("#doc-title").textContent = name;
     $("#doc-title").title = name;
+    if (opts.cached) viewer.resume(opts.cached.snapshot);
+    else {
+      mark("doc:ready-to-open");
+      await viewer.open(bytes);
+    }
+    if (rec.totalPages !== viewer.totalPages) {
+      rec.totalPages = viewer.totalPages;
+      store.putDoc(rec).catch(() => {});
+    }
+
+    mark("doc:title");
     $("#page-total").textContent = viewer.totalPages;
     updateStatus();
 
     await restoreSession(opts.resume || null, opts.view || null);
     loadBar(false);
+    mark("doc:restored");
 
     if (
       !opts.fromTab &&
@@ -156,7 +177,7 @@ async function openDocument(bytes, name, size, lastModified, opts = {}) {
     ) {
       setTimeout(
         () =>
-          toast("小提示：在页面上按住右键约半秒即可直接画画；按 ? 查看全部快捷键", {
+          toast("小提示：按 M 直接打字写笔记；选中文字可高亮或加笔记", {
             duration: 5200,
           }),
         900
@@ -482,7 +503,7 @@ function bindToolbar() {
   $("#btn-fit-width").addEventListener("click", () => viewer.setZoom("width"));
   $("#btn-fit-page").addEventListener("click", () => viewer.setZoom("page"));
 
-  $("#btn-voice").addEventListener("click", () => annot.startVoiceNote());
+  $("#btn-note-text").addEventListener("click", () => annot.startTextNote());
   $("#btn-bookmark").addEventListener("click", () => sidebar.toggleMark());
   $("#btn-sidebar").addEventListener("click", () => sidebar.toggle());
   $("#btn-notes").addEventListener("click", () => notes.toggle());
@@ -494,9 +515,13 @@ function bindToolbar() {
   });
 
   $("#btn-save-copy").addEventListener("click", async () => {
-    if (!app.bytes) return;
+    const bytes = await sourceBytes();
+    if (!bytes) {
+      toast("找不到原始文件，请重新打开后再试", { type: "warn" });
+      return;
+    }
     toast("正在生成批注副本…", { duration: 1200 });
-    await saveAnnotatedCopy(app.bytes, app.name);
+    await saveAnnotatedCopy(bytes, app.name);
   });
 
   $("#btn-annot-toggle").addEventListener("click", () => {
@@ -553,6 +578,12 @@ function bindToolbar() {
           icon: "eye",
           label: annot.visible ? "隐藏批注" : "显示批注",
           onClick: () => annot.setVisible(!annot.visible),
+        },
+        {
+          icon: "note",
+          label: "写文字笔记（打字）",
+          key: "M",
+          onClick: () => annot.startTextNote(),
         },
         {
           icon: "note",
@@ -649,7 +680,9 @@ function bindKeys() {
     }
     if (mod && e.key.toLowerCase() === "s") {
       e.preventDefault();
-      if (app.bytes) saveAnnotatedCopy(app.bytes, app.name);
+      sourceBytes().then((bytes) => {
+        if (bytes) saveAnnotatedCopy(bytes, app.name);
+      });
       return;
     }
     if (mod && e.key.toLowerCase() === "z") {
@@ -674,6 +707,7 @@ function bindKeys() {
       search.closePanel();
       search.hideSelToolbar();
       search.closeHighlightPop();
+      closeTextNoteEditor();
       closeMenus();
       if ($("#shortcuts-overlay")) $("#shortcuts-overlay").remove();
       if (annot.tool !== "select") annot.setTool("select");
@@ -685,9 +719,9 @@ function bindKeys() {
       case "?":
         showShortcuts();
         break;
-      case "v":
-      case "V":
-        annot.startVoiceNote();
+      case "m":
+      case "M":
+        annot.startTextNote();
         break;
       case "b":
       case "B":

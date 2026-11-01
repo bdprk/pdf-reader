@@ -1034,6 +1034,11 @@ textarea {
   gap: var(--sp-2);
   font-size: var(--text-2xs);
   color: var(--text-tertiary);
+  flex-wrap: nowrap;
+}
+.nc-head > * {
+  flex: none;
+  white-space: nowrap;
 }
 .nc-page {
   color: var(--text-primary);
@@ -1861,4 +1866,158 @@ textarea {
   .brand-sub {
     display: none;
   }
+}
+
+/* ============================================================
+   文字笔记 / 批注编号（#1、#2…）
+   ============================================================ */
+
+/* 旁注栏顶部「写笔记」：不经过麦克风的入口 */
+.np2-new {
+  margin-left: auto;
+  height: 26px;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  background: var(--surface-raised);
+  color: var(--accent-text);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color var(--dur-fast) var(--ease-standard), background var(--dur-fast) var(--ease-standard);
+}
+.np2-new:hover {
+  border-color: var(--accent-solid);
+  background: var(--accent-subtle);
+}
+
+/* 锚点上的编号 */
+.note-pin .pin-num {
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+.note-pin.hl-pin {
+  width: 18px;
+  height: 18px;
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
+  color: #fff;
+}
+.note-pin.hl-pin .pin-num {
+  font-size: 9px;
+}
+.note-pin.hl-pin:hover {
+  filter: brightness(1.06);
+}
+
+/* 卡片头上的编号 */
+.nc-num {
+  padding: 0 5px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 文字笔记编辑卡 ---------- */
+#note-editor {
+  position: fixed;
+  z-index: 95;
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  padding: var(--sp-3);
+  background: var(--surface-overlay);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-surface);
+  box-shadow: var(--elev-overlay);
+  animation: pop-in var(--dur-base) var(--ease-standard) both;
+}
+.ne-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+.ne-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+  flex: none;
+}
+.ne-title {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.ne-head .icon-btn {
+  margin-left: auto;
+}
+.ne-quote {
+  padding: var(--sp-1) var(--sp-2);
+  margin-bottom: var(--sp-2);
+  border-left: 2px solid var(--accent-solid);
+  background: var(--surface-sunken);
+  border-radius: 4px;
+  font-size: var(--text-2xs);
+  line-height: 1.55;
+  color: var(--text-secondary);
+  max-height: 88px;
+  overflow: auto;
+}
+.ne-notice {
+  padding: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  border-radius: var(--radius-control);
+  background: var(--warn-subtle, #fff4e5);
+  color: var(--warn-text, #8a5a00);
+  font-size: var(--text-2xs);
+  line-height: 1.55;
+}
+.ne-text {
+  width: 100%;
+  min-height: 96px;
+  padding: var(--sp-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+  resize: vertical;
+  outline: none;
+  transition: border-color var(--dur-fast) var(--ease-standard);
+}
+.ne-text:focus {
+  border-color: var(--accent-solid);
+}
+.ne-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+  flex-wrap: wrap;
+}
+.ne-foot .btn {
+  flex: none;
+}
+.ne-hint {
+  flex: 1 1 100%;
+  text-align: left;
+  font-size: 10px;
+  color: var(--text-tertiary);
 }

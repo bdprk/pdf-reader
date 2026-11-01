@@ -133,6 +133,7 @@ const SHORTCUTS = [
   ["查找", "Ctrl + F"],
   ["保存批注副本", "Ctrl + S"],
   ["撤销批注", "Ctrl + Z"],
+  ["文字笔记（打字）", "M"],
   ["语音笔记", "V"],
   ["添加书签", "B"],
   ["笔记旁注栏", "N"],
@@ -163,7 +164,12 @@ export function showShortcuts() {
   const card = el("div", "sc-card");
   card.innerHTML = `<h2>快捷键</h2>
     <p class="sc-sub">PDF 阅读器面向论文阅读：所有批注与阅读位置只保存在本机浏览器存储中，原始 PDF 文件不会被修改；
-    「保存副本」会另存为一个带批注的新文件。</p>`;
+    「保存副本」会另存为一个带批注的新文件。</p>
+    <p class="sc-sub">批注怎么显示：正文里的彩色块是<strong>高亮</strong>；带数字的小圆点是<strong>笔记锚点</strong>，
+    点它右侧旁注栏会跳到对应卡片。每条批注都有编号（#1、#2…），页面锚点、旁注栏、导出文件用的是同一套编号。</p>
+    <p class="sc-sub">怎么引用：旁注栏卡片右上角的「引用」会复制
+    <code>《文档名》第 3 页 [#2] 原文「…」笔记：…</code> 这样一行文字，可直接粘进论文或笔记；
+    「保存副本」写入 PDF 标准批注 + 笔记附页，导出 Markdown 末尾还会附一份<strong>引用清单</strong>。</p>`;
   const grid = el("div", "sc-grid");
   for (const [label, key] of SHORTCUTS) {
     const row = el("div", "sc-row");

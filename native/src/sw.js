@@ -17,7 +17,6 @@ const SHELL = [
   "js/annotate.js",
   "js/sidebar.js",
   "js/search.js",
-  "js/voice.js",
   "js/export.js",
   "js/home.js",
   "js/notes.js",

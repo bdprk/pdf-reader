@@ -9,7 +9,6 @@
 import { $, $$, el, clamp, uid } from "./util.js";
 import { icon } from "./icons.js";
 import { viewer, onViewer } from "./viewer.js";
-import { voice } from "./voice.js";
 import * as store from "./store.js";
 import { toast, showMenu } from "./ui.js";
 
@@ -45,6 +44,7 @@ const HL_COLORS = ["#ffe7bf", "#c9e9d6", "#dce7ff", "#f9cfd4"];
 
 export const annot = {
   docId: null,
+  docName: "",
   data: { strokes: [], highlights: [], notes: [] },
   tool: "select",
   pen: { color: INK_COLORS[0].value, size: 1 },
@@ -61,9 +61,11 @@ export const annot = {
   _drawing: false,
   _pendingRight: null,
   _persistTimer: 0,
+  _indexCache: null,
   /* 由 notes.js 注入的旁注栏钩子：锚点点击 → 打开并定位对应卡片 */
   onPinActivated: null,
   onNotesChanged: null,
+  onNoteSaved: null,
   openNotesPanel: null,
 
   /* ================= 数据 ================= */
@@ -72,6 +74,7 @@ export const annot = {
     annot.docId = docId;
     annot.data = await store.getAnnots(docId);
     annot.undoStack = [];
+    annot._indexCache = null;
   },
 
   reset() {
@@ -79,6 +82,7 @@ export const annot = {
     annot.docId = null;
     annot.undoStack = [];
     annot._live = null;
+    annot._indexCache = null;
   },
 
   /* A03：调度时固定 docId/数据引用，切换文档后旧保存不会写到新文档 */
@@ -86,6 +90,7 @@ export const annot = {
     const docId = annot.docId;
     const data = annot.data;
     if (!docId) return;
+    annot._indexCache = null;
     clearTimeout(annot._persistTimer);
     annot._persistTimer = setTimeout(() => {
       store.saveAnnots(docId, data).catch((e) => console.warn("save annots failed", e));
@@ -128,8 +133,59 @@ export const annot = {
     } else if (e.kind === "note-del") {
       annot.data.notes.push(e.data);
     }
-    annot.redrawAll();
     annot._persist();
+    annot.redrawAll();
+  },
+
+  /* ================= 编号（旁注栏 / 锚点 / 导出共用一套） ================= */
+
+  /**
+   * 全部“可引用”的批注条目，按阅读顺序编号：先页码，再页内纵向位置。
+   * 文字笔记、语音笔记、以及写了笔记/录了音的高亮都参与编号，
+   * 这样旁注栏卡片上的 #3 和页面锚点上的 3 是同一个东西，导出时也是同一个编号。
+   */
+  indexEntries() {
+    if (annot._indexCache) return annot._indexCache;
+    const rows = [];
+    for (const n of annot.data.notes) {
+      rows.push({
+        kind: "note",
+        id: n.id,
+        page: n.page,
+        x: n.x ?? 0.5,
+        y: n.y ?? 0.5,
+        t: n.t || 0,
+        text: n.text || "",
+        quote: "",
+        audioId: n.audioId || null,
+        ref: n,
+      });
+    }
+    for (const h of annot.data.highlights) {
+      // 纯高亮也占编号（它本身就是一条“我划过这里”的记录），但页面上不额外挂锚点
+      const r = h.rects?.[0] || { x: 0.5, y: 0.5, w: 0, h: 0 };
+      rows.push({
+        kind: "hl",
+        id: h.id,
+        page: h.page,
+        x: r.x + r.w,
+        y: r.y + r.h / 2,
+        t: h.t || 0,
+        text: h.note || "",
+        quote: h.text || "",
+        audioId: h.audioId || null,
+        ref: h,
+      });
+    }
+    rows.sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x || a.t - b.t);
+    rows.forEach((r, i) => (r.num = i + 1));
+    annot._indexCache = rows;
+    return rows;
+  },
+
+  numberOf(kind, id) {
+    const hit = annot.indexEntries().find((e) => e.kind === kind && e.id === id);
+    return hit ? hit.num : 0;
   },
 
   /* ================= 渲染 ================= */
@@ -230,23 +286,64 @@ export const annot = {
     ctx.restore();
   },
 
-  /* A10：页面内只保留小锚点，文字统一放右侧旁注栏（notes.js） */
+  /* A10：页面内只保留小锚点，文字统一放右侧旁注栏（notes.js）
+     锚点上带编号，和旁注栏卡片、导出文件里的编号一致，方便正文里“见 #3”这样引用。 */
   _renderPins(p) {
     const box = p.pins;
     box.innerHTML = "";
     if (!annot.visible) return;
-    for (const n of annot.data.notes) {
-      if (n.page !== p.index) continue;
-      const pin = el("button", "note-pin");
-      pin.style.left = n.x * 100 + "%";
-      pin.style.top = n.y * 100 + "%";
+    for (const e of annot.indexEntries()) {
+      if (e.page !== p.index) continue;
+      // 纯高亮不挂锚点：色块本身已经标出位置，再叠个圆点只会挡住字
+      if (!e.text && !e.audioId) continue;
+      const pin = el("button", "note-pin" + (e.kind === "hl" ? " hl-pin" : ""));
+      pin.style.left = clamp(e.ref.pinX ?? e.x, 0, 1) * 100 + "%";
+      pin.style.top = clamp(e.ref.pinY ?? e.y, 0, 1) * 100 + "%";
       pin.style.pointerEvents = "auto";
-      pin.title = n.text ? n.text.slice(0, 60) : "语音笔记";
-      pin.setAttribute("aria-label", `第 ${n.page} 页笔记锚点`);
-      pin.innerHTML = n.text ? icon("note", { size: 12 }) : icon("mic", { size: 12 });
-      pin.addEventListener("click", (e) => {
-        e.stopPropagation();
-        annot.onPinActivated?.(n.id);
+      pin.dataset.num = e.num;
+      const label = e.kind === "hl" ? "高亮笔记" : e.audioId && !e.text ? "语音笔记" : "笔记";
+      pin.title = `#${e.num} · 第 ${e.page} 页${label}${e.text ? "：" + e.text.slice(0, 40) : ""}`;
+      pin.setAttribute("aria-label", `第 ${e.page} 页 ${label} #${e.num}`);
+      pin.innerHTML = `<span class="pin-num">${e.num}</span>`;
+      let drag = null, suppressClick = false;
+      pin.style.touchAction = "none";
+      pin.style.cursor = "grab";
+      pin.title += " · 拖动可移动编号，方向键可微调";
+      const movePin = (x, y) => {
+        e.ref.pinX = clamp(x, 0, 1); e.ref.pinY = clamp(y, 0, 1);
+        pin.style.left = e.ref.pinX * 100 + "%"; pin.style.top = e.ref.pinY * 100 + "%";
+      };
+      pin.addEventListener("pointerdown", ev => {
+        if (ev.button !== 0) return;
+        ev.stopPropagation();
+        drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, startX: e.ref.pinX ?? e.x, startY: e.ref.pinY ?? e.y, moved: false };
+        pin.setPointerCapture(ev.pointerId);
+      });
+      pin.addEventListener("pointermove", ev => {
+        if (!drag || ev.pointerId !== drag.id) return;
+        const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
+        if (Math.hypot(dx, dy) < 4 && !drag.moved) return;
+        drag.moved = true; const rect = box.getBoundingClientRect();
+        movePin(drag.startX + dx / rect.width, drag.startY + dy / rect.height);
+      });
+      pin.addEventListener("pointerup", ev => {
+        if (!drag || ev.pointerId !== drag.id) return;
+        if (drag.moved) { suppressClick = true; annot._persist(); }
+        drag = null;
+      });
+      pin.addEventListener("pointercancel", () => { if (drag?.moved) { movePin(drag.startX, drag.startY); } drag = null; });
+      pin.addEventListener("keydown", ev => {
+        const delta = {ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1]}[ev.key];
+        if (!delta) return;
+        ev.preventDefault(); ev.stopPropagation();
+        const step = ev.shiftKey ? 0.05 : 0.01;
+        movePin((e.ref.pinX ?? e.x) + delta[0] * step, (e.ref.pinY ?? e.y) + delta[1] * step);
+        annot._persist();
+      });
+      pin.addEventListener("click", (ev) => {
+        if (suppressClick) { suppressClick = false; ev.stopPropagation(); return; }
+        ev.stopPropagation();
+        annot.onPinActivated?.(e.kind, e.id);
       });
       box.appendChild(pin);
     }
@@ -353,7 +450,21 @@ export const annot = {
         changed = true;
       }
     }
+    for (let i = annot.data.highlights.length - 1; i >= 0; i--) {
+      const h = annot.data.highlights[i];
+      if (h.page !== p.index) continue;
+      const hit = h.rects.some(r => pt.x >= r.x - 5 / W && pt.x <= r.x + r.w + 5 / W && pt.y >= r.y - 5 / H && pt.y <= r.y + r.h + 5 / H);
+      if (!hit) continue;
+      if (h.note || h.audioId) {
+        toast("该高亮有笔记，请点击高亮后选择删除", { type: "warn" });
+        continue;
+      }
+      annot.data.highlights.splice(i, 1);
+      annot._pushUndo({ kind: "highlight-del", data: h });
+      changed = true;
+    }
     if (changed) {
+      annot.onNotesChanged?.();
       annot.redrawPage(p);
       annot._persist();
     }
@@ -495,8 +606,8 @@ export const annot = {
     };
     annot.data.highlights.push(hl);
     annot._pushUndo({ kind: "highlight-add", data: hl });
-    annot.redrawPage(p);
     annot._persist();
+    annot.redrawPage(p);
     return hl;
   },
 
@@ -505,8 +616,8 @@ export const annot = {
     if (i < 0) return;
     const [h] = annot.data.highlights.splice(i, 1);
     annot._pushUndo({ kind: "highlight-del", data: h });
-    annot.redrawPage(viewer.pages[h.page - 1]);
     annot._persist();
+    annot.redrawPage(viewer.pages[h.page - 1]);
     annot.onNotesChanged?.();
   },
 
@@ -534,42 +645,47 @@ export const annot = {
     return null;
   },
 
-  /* ================= 语音笔记 ================= */
+  /* ================= 语音 / 文字笔记 ================= */
 
-  async startVoiceNote(opts = {}) {
+  /** 计算新笔记的落点：右键位置 > 显式坐标 > 当前视口中部 */
+  _noteAnchor(opts = {}) {
     const p = viewer.pages[viewer.currentPage - 1];
-    if (!p) return;
-    let pos;
-    if (opts.x != null) {
-      pos = { x: opts.x, y: opts.y };
-    } else {
-      // 默认落在当前视口中部对应的页内位置（避开浮动工具栏）
-      const area = $("#scroll-area");
-      const targetY = area.scrollTop + area.clientHeight * 0.45;
-      const page = viewer.pages.find((q) => targetY >= q.el.offsetTop && targetY < q.el.offsetTop + q.el.offsetHeight) || p;
-      pos = {
-        x: 0.5,
-        y: clamp((targetY - page.el.offsetTop) / page.el.offsetHeight, 0.06, 0.94),
-        pageOverride: page.index,
-      };
+    if (!p) return null;
+    if (opts.clientX != null) {
+      const hit = viewer.pageAtPoint(opts.clientX, opts.clientY) || p;
+      const pt = viewer.clientToPage(opts.clientX, opts.clientY, hit.index);
+      return { page: hit.index, pos: { x: clamp(pt.x, 0.02, 0.98), y: clamp(pt.y, 0.02, 0.98) } };
     }
-    await openRecorder({
-      page: pos.pageOverride || p.index,
-      pos: { x: pos.x, y: pos.y },
+    if (opts.x != null) {
+      return { page: opts.page || p.index, pos: { x: opts.x, y: opts.y } };
+    }
+    // 默认落在当前视口中部对应的页内位置（避开浮动工具栏）
+    const area = $("#scroll-area");
+    const targetY = area.scrollTop + area.clientHeight * 0.45;
+    const page = viewer.pages.find((q) => targetY >= q.el.offsetTop && targetY < q.el.offsetTop + q.el.offsetHeight) || p;
+    return {
+      page: page.index,
+      pos: { x: 0.5, y: clamp((targetY - page.el.offsetTop) / page.el.offsetHeight, 0.06, 0.94) },
+    };
+  },
+
+  /** 文字笔记：完全不碰麦克风，点开就能打字 */
+  startTextNote(opts = {}) {
+    const anchor = annot._noteAnchor(opts);
+    if (!anchor) return;
+    openTextNoteEditor({
+      page: anchor.page,
+      pos: anchor.pos,
       highlightId: opts.highlightId || null,
+      notice: opts.notice || "",
     });
   },
 
-  async _saveVoiceNote({ page, pos, text, blob, mime, highlightId, docId }) {
+  async _saveTextNote({ page, pos, text, highlightId, docId }) {
     const saveId = docId || annot.docId;
     if (highlightId) {
       const h = annot.data.highlights.find((x) => x.id === highlightId);
       if (h) {
-        if (blob) {
-          const audioId = `${saveId}:${h.id}`;
-          await store.putAudio(audioId, blob, mime);
-          h.audioId = audioId;
-        }
         h.note = text;
         h.t = Date.now();
         annot.redrawPage(viewer.pages[h.page - 1]);
@@ -579,15 +695,12 @@ export const annot = {
       }
     }
     const id = uid();
-    const audioId = blob ? `${saveId}:${id}` : null;
-    if (blob) await store.putAudio(audioId, blob, mime);
     const note = {
       id,
       page,
       x: pos.x,
       y: pos.y,
       text,
-      audioId,
       t: Date.now(),
     };
     annot.data.notes.push(note);
@@ -623,8 +736,8 @@ export const annot = {
     annot.data.strokes = annot.data.strokes.filter((s) => s.page !== p.index);
     annot.data.highlights = annot.data.highlights.filter((h) => h.page !== p.index);
     annot.data.notes = annot.data.notes.filter((n) => n.page !== p.index);
-    annot.redrawPage(p);
     annot._persist();
+    annot.redrawPage(p);
     toast(`已清除第 ${p.index} 页批注（Ctrl+Z 可撤销）`);
   },
 
@@ -766,7 +879,7 @@ function showPageMenu(x, y) {
     { icon: "zoomIn", label: "放大", key: "+", onClick: () => viewer.zoomIn() },
     { icon: "zoomOut", label: "缩小", key: "-", onClick: () => viewer.zoomOut() },
     { sep: true },
-    { icon: "mic", label: "在此加语音笔记", onClick: () => annot.startVoiceNote() },
+    { icon: "note", label: "在此写文字笔记", key: "M", onClick: () => annot.startTextNote({ clientX: x, clientY: y }) },
     { icon: "pen", label: "画画工具", onClick: () => $("#btn-annot-toggle")?.click() }
   );
   showMenu(items, x, y);
@@ -796,219 +909,131 @@ function cancelRecording() {
   return true;
 }
 
-async function openRecorder({ page, pos, highlightId, replaceNoteId, draft = "" }) {
-  // A13：重复启动 → 先完整释放上一会话（麦克风/识别器/RAF/计时器/DOM）
-  cancelRecording();
+let noteEditorEl = null;
+export function closeTextNoteEditor() {
+  if (!noteEditorEl) return;
+  document.removeEventListener("pointerdown", noteEditorEl._onOutside, true);
+  noteEditorEl.remove();
+  noteEditorEl = null;
+}
+function closeHighlightPopLite() { document.querySelector("#hl-pop")?.remove(); }
+function openTextNoteEditor({ page, pos, highlightId = null, notice = "" }) {
+  closeTextNoteEditor();
   closeHighlightPopLite();
 
-  const docIdAtStart = annot.docId; // A03：录音期间固定文档
-
-  let session;
-  try {
-    session = await voice.start({
-      lang: "zh-CN",
-      onInterim: (fin, it) => setTranscript(fin, it),
-      onError: (err) => setRecStatus(err.code === "stt-not-allowed" ? "语音识别权限被拒绝，可停止后手动输入文字" : "语音转写不可用：停止后可手动输入或重试", true),
-    });
-  } catch (e) {
-    if (e.code === "not-allowed") {
-      toast("麦克风权限被拒绝：请在地址栏左侧允许麦克风后重试", { type: "warn", duration: 5000 });
-    } else if (e.code === "no-mic") {
-      toast("未检测到麦克风设备", { type: "warn" });
-    } else {
-      toast("无法启动录音：" + (e.message || e.code), { type: "warn" });
-    }
-    return;
-  }
-  recSession = { session, docId: docIdAtStart, page, pos, highlightId, replaceNoteId, draft };
-
-  const rec = el("div", "");
-  rec.id = "recorder";
-  rec.innerHTML = `
-    <div class="rec-head">
-      <span class="rec-dot"></span>
-      <span class="rec-title">语音笔记 · 第 ${page} 页</span>
-      <span class="rec-time">00:00</span>
+  const hl = highlightId ? annot.data.highlights.find((h) => h.id === highlightId) : null;
+  const card = el("div", "");
+  card.id = "note-editor";
+  card.innerHTML = `
+    <div class="ne-head">
+      <span class="ne-badge">${icon("note", { size: 13 })}</span>
+      <span class="ne-title"></span>
+      <button class="icon-btn sm" data-act="close" title="关闭 (Esc)">${icon("x", { size: 13 })}</button>
     </div>
-    <div class="rec-wave idle">${Array.from({ length: 30 }, () => "<i></i>").join("")}</div>
-    <div class="rec-transcript"></div>
-    <div class="rec-status"></div>
-    <div class="rec-actions">
+    ${hl ? '<div class="ne-quote"></div>' : ""}
+    ${notice ? '<div class="ne-notice"></div>' : ""}
+    <textarea class="ne-text" rows="5" placeholder="直接打字写下你的想法…（Ctrl+Enter 保存，Esc 取消）"></textarea>
+    <div class="ne-foot">
+      <span class="ne-hint">Ctrl+Enter 保存 · Esc 取消</span>
       <button class="btn ghost sm" data-act="cancel">取消</button>
-      <button class="btn primary sm" data-act="done">${icon("check", { size: 14 })}完成笔记</button>
+      <button class="btn primary sm" data-act="save">保存笔记</button>
     </div>`;
-  if (draft) {
-    const d = el("div", "rec-warn");
-    d.textContent = `已保留上次的草稿，停止后将自动带入：${draft.slice(0, 80)}${draft.length > 80 ? "…" : ""}`;
-    rec.querySelector(".rec-transcript").parentNode.insertBefore(d, rec.querySelector(".rec-transcript"));
+
+  card.querySelector(".ne-title").textContent = `文字笔记 · 第 ${page} 页${hl ? "（附在高亮上）" : ""}`;
+  if (hl) {
+    const q = card.querySelector(".ne-quote");
+    q.textContent = hl.text ? `「${hl.text.slice(0, 100)}${hl.text.length > 100 ? "…" : ""}」` : "（区域高亮）";
   }
-  document.body.appendChild(rec);
-  rec.addEventListener("pointerdown", (e) => e.stopPropagation());
+  if (notice) card.querySelector(".ne-notice").textContent = notice;
 
-  const wave = rec.querySelector(".rec-wave");
-  const bars = [...rec.querySelectorAll(".rec-wave i")];
-  const timeEl = rec.querySelector(".rec-time");
-  const transcriptEl = rec.querySelector(".rec-transcript");
-  const statusEl = rec.querySelector(".rec-status");
+  const ta = card.querySelector(".ne-text");
+  ta.value = (hl?.note || "").trim();
+  document.body.appendChild(card);
 
-  function setTranscript(finalText, interimText) {
-    transcriptEl.innerHTML = "";
-    if (finalText) transcriptEl.append(document.createTextNode(finalText));
-    if (interimText) {
-      const s = el("span", "interim");
-      s.textContent = interimText;
-      transcriptEl.append(s);
-    }
-    transcriptEl.scrollTop = transcriptEl.scrollHeight;
-  }
+  // 贴到锚点旁边；右边放不下就翻到左侧，再整体夹回视口
+  const pg = viewer.pages[page - 1];
+  const rect = pg?.el.getBoundingClientRect();
+  const w = card.offsetWidth;
+  const h = card.offsetHeight;
+  const ax = rect ? rect.left + pos.x * rect.width : innerWidth / 2;
+  const ay = rect ? rect.top + pos.y * rect.height : innerHeight / 2;
+  let x = ax + 18;
+  if (x + w > innerWidth - 12) x = ax - w - 18;
+  let y = ay - 28;
+  x = clamp(x, 12, Math.max(12, innerWidth - w - 12));
+  y = clamp(y, 12, Math.max(12, innerHeight - h - 12));
+  card.style.left = x + "px";
+  card.style.top = y + "px";
 
-  function setRecStatus(msg, warn = false) {
-    statusEl.textContent = msg || "";
-    statusEl.classList.toggle("warn", warn);
-  }
+  card.addEventListener("pointerdown", (e) => e.stopPropagation());
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
 
-  recSeconds = 0;
-  recTimer = setInterval(() => {
-    recSeconds++;
-    timeEl.textContent = fmt(recSeconds);
-  }, 1000);
-
-  const tick = () => {
-    if (!recSession || recSession.session !== session) return;
-    const levels = session.getLevels(bars.length);
-    bars.forEach((b, i) => {
-      b.style.height = Math.max(3, levels[i] * 40) + "px";
-    });
-    const avg = levels.reduce((a, b) => a + b, 0) / levels.length;
-    wave.classList.toggle("idle", avg < 0.08);
-    recRAF = requestAnimationFrame(tick);
-  };
-  tick();
-
-  rec.querySelector('[data-act="cancel"]').addEventListener("click", () => {
-    session.cancel();
-    cancelRecording();
-    toast("已取消录音");
-  });
-
-  // A02：停止时等待识别终态，再进入确认/编辑步骤（文字是主要成果）
-  rec.querySelector('[data-act="done"]').addEventListener("click", async () => {
-    const doneBtn = rec.querySelector('[data-act="done"]');
-    const cancelBtn = rec.querySelector('[data-act="cancel"]');
-    doneBtn.disabled = true;
-    cancelBtn.disabled = true;
-    setRecStatus("已停止聆听，等待最终识别结果…");
-    const { blob, mime, transcript, sttStatus } = await session.stop();
-    cancelAnimationFrame(recRAF);
-    if (!recSession || recSession.session !== session) return; // 期间被取消/切文档
-
-    // A01：文字是主要成果；未识别出文字绝不提示“完成”
-    const headText =
-      sttStatus === "ok"
-        ? "转写完成，请确认或编辑文字"
-        : sttStatus === "no-speech"
-        ? "未识别到文字：可手动输入，重试，或仅保存录音"
-        : sttStatus === "denied"
-        ? "语音识别权限被拒绝：可手动输入文字，或仅保存录音"
-        : "语音转写不可用：可手动输入文字、重试，或仅保存录音";
-    showConfirmStep({ blob, mime, transcript, sttStatus, headText });
-  });
-
-  function showConfirmStep({ blob, mime, transcript, sttStatus, headText }) {
-    wave.remove();
-    transcriptEl.remove();
-    rec.querySelector(".rec-actions").remove();
-    setRecStatus(headText, sttStatus !== "ok");
-
-    const ta = el("textarea", "rec-edit");
-    ta.value = ((recSession.draft ? recSession.draft + " " : "") + (transcript || "")).trim();
-    ta.placeholder = "在此输入或编辑笔记文字…";
-    ta.rows = 4;
-    statusEl.parentNode.insertBefore(ta, statusEl);
-
-    const actions = el("div", "rec-actions");
-    actions.innerHTML = `
-      ${blob ? '<button class="btn ghost sm" data-act="audioonly">仅存录音</button>' : ""}
-      ${sttStatus !== "ok" ? '<button class="btn ghost sm" data-act="retry">重试识别</button>' : ""}
-      <button class="btn ghost sm" data-act="discard">取消</button>
-      <button class="btn primary sm" data-act="save">${icon("check", { size: 14 })}保存文字笔记</button>`;
-    rec.appendChild(actions);
-
-    actions.querySelector('[data-act="discard"]').addEventListener("click", () => {
-      session.cancel();
-      cancelRecording();
-      toast("已取消，本次内容未保存");
-    });
-    actions.querySelector('[data-act="audioonly"]')?.addEventListener("click", async () => {
-      actions.querySelectorAll("button").forEach((b) => (b.disabled = true));
-      await saveNote({ blob, mime, text: "", fromRecording: true });
-    });
-    actions.querySelector('[data-act="retry"]')?.addEventListener("click", () => {
-      const kept = ta.value.trim();
-      session.cancel();
-      cancelRecording();
-      openRecorder({ page, pos, highlightId, replaceNoteId, draft: kept }).then(() =>
-        toast("已重新开始识别，原草稿已保留")
-      );
-    });
-    actions.querySelector('[data-act="save"]').addEventListener("click", async () => {
-      actions.querySelectorAll("button").forEach((b) => (b.disabled = true));
-      const text = ta.value.trim();
-      if (!text && !blob) {
-        toast("没有可保存的内容：请输入文字", { type: "warn" });
-        actions.querySelectorAll("button").forEach((b) => (b.disabled = false));
-        return;
-      }
-      await saveNote({ blob, mime, text });
-    });
-  }
-
-  async function saveNote({ blob, mime, text, fromRecording = false }) {
-    if (annot.docId !== docIdAtStart) {
-      // A03：录音期间文档被切换 → 结果不得写入新文档
-      session.cancel();
-      cancelRecording();
-      toast("文档已切换，该笔记未保存", { type: "warn" });
+  const save = async () => {
+    const text = ta.value.trim();
+    if (!text) {
+      toast("写点内容再保存", { type: "warn" });
+      ta.focus();
       return;
     }
+    card.querySelectorAll("button").forEach((b) => (b.disabled = true));
     try {
-      if (replaceNoteId) {
-        const note = annot.data.notes.find((n) => n.id === replaceNoteId);
-        if (note) {
-          if (blob) {
-            const audioId = `${docIdAtStart}:${note.id}`;
-            await store.putAudio(audioId, blob, mime);
-            note.audioId = audioId;
-          }
-          note.text = text;
-          annot.redrawPage(viewer.pages[note.page - 1]);
-          annot._persist();
-          annot.onNotesChanged?.();
-          toast(fromRecording ? "已更新录音（未转写文字）" : "语音笔记已更新", { type: "success" });
-        }
+      let kind = "note";
+      let id = null;
+      if (hl) {
+        hl.note = text;
+        hl.t = Date.now();
+        annot.redrawPage(viewer.pages[hl.page - 1]);
+        annot._persist();
+        annot.onNotesChanged?.();
+        kind = "hl";
+        id = hl.id;
       } else {
-        await annot._saveVoiceNote({ page, pos, text, blob, mime, highlightId, docId: docIdAtStart });
-        toast(
-          fromRecording
-            ? "已保存录音笔记（未转写文字，可在旁注栏补充）"
-            : "文字笔记已保存（Ctrl+Z 可撤销）",
-          { type: "success" }
-        );
+        const note = await annot._saveTextNote({
+          page,
+          pos,
+          text,
+          highlightId: null,
+          docId: annot.docId,
+        });
+        id = note?.id || null;
       }
+      closeTextNoteEditor();
       annot.openNotesPanel?.();
-      session.cancel();
-      cancelRecording();
+      annot.onNoteSaved?.(kind, id);
+      toast("文字笔记已保存（Ctrl+Z 可撤销）", { type: "success" });
     } catch (e) {
       console.error(e);
-      toast("保存失败：" + (e.message || "存储不可用"), { type: "warn" });
-      rec.querySelector(".rec-actions")?.querySelectorAll("button").forEach((b) => (b.disabled = false));
+      toast("保存失败：" + (e?.message || "存储不可用"), { type: "warn" });
+      card.querySelectorAll("button").forEach((b) => (b.disabled = false));
     }
-  }
-}
+  };
 
-/** 录音卡打开时顺带关闭高亮弹层（元素移除后其外部点击监听自愈） */
-function closeHighlightPopLite() {
-  $("#hl-pop")?.remove();
+  card.querySelector('[data-act="save"]').addEventListener("click", save);
+  card.querySelector('[data-act="cancel"]').addEventListener("click", closeTextNoteEditor);
+  card.querySelector('[data-act="close"]').addEventListener("click", closeTextNoteEditor);
+
+  ta.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeTextNoteEditor();
+    } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      save();
+    }
+  });
+
+  // 点到卡片外面就收起（延迟注册，避免被打开它的那一次 pointerdown 立刻关掉）
+  const onOutside = (e) => {
+    if (noteEditorEl === card && !card.contains(e.target)) closeTextNoteEditor();
+  };
+  card._onOutside = onOutside;
+  setTimeout(() => {
+    if (noteEditorEl === card) document.addEventListener("pointerdown", onOutside, true);
+  }, 0);
+
+  noteEditorEl = card;
 }
 
 function distSeg(p, a, b) {

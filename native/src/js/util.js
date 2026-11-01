@@ -12,6 +12,14 @@ export function el(tag, cls, html) {
 
 export const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
 
+/**
+ * 可选时间线打点（诊断用）：外部先设 `window.__vtime = []` 才会记录，平时零开销。
+ * 例：控制台里 `__vtime = []`，操作一遍，再 `console.table(__vtime)`。
+ */
+export function mark(tag) {
+  if (window.__vtime) window.__vtime.push([tag, Math.round(performance.now())]);
+}
+
 export function debounce(fn, ms = 200) {
   let t;
   return (...args) => {

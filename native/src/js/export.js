@@ -16,6 +16,24 @@ import { toast } from "./ui.js";
 const MARKER_ALPHA = 0.72;
 const HL_ALPHA = 0.55;
 
+/** 把翻译器成品 / babeldoc 中间产物名收敛回「原始文档」基名。
+ *  翻译器成品为 <原名>_中文.pdf（见 PDF翻译 pdf_queue.pyw 的 OUTPUT_SUFFIX），
+ *  babeldoc 中间产物为 .zh.mono/.dual/.glossary/.log、.decompressed、.no_watermark 等。
+ *  无论打开的是原文 / <原名>_中文.pdf（中文版）/ 残留的 .zh.mono 中间稿，
+ *  导出的批注 / 笔记都落到同一份干净的 <原名>_批注.pdf / <原名>_笔记.md。
+ *  这样阅读器与翻译器才真正 combo：翻译器重翻只覆盖 <原名>_中文.pdf，
+ *  阅读器导出的批注文件不会再被当成新原文二次翻译。 */
+function sourceStem(name) {
+  let base = String(name || annot.docName || "").replace(/\.pdf$/i, "");
+  base = base
+    .replace(/\.decompressed$/i, "")
+    .replace(/\.no_watermark(\.[a-z]{2})?$/i, "")
+    .replace(/\.zh\.(mono|dual|glossary|log)(\.[a-z]{2})?$/i, "")
+    // 翻译器成品：<原名>_中文.pdf / <原名>_中文版.pdf → 收敛回 <原名>
+    .replace(/_中文版?$/i, "");
+  return base;
+}
+
 function hexToRgb(hex) {
   const m = hex.replace("#", "");
   const n = parseInt(m.length === 3 ? m.split("").map((c) => c + c).join("") : m, 16);
@@ -114,9 +132,14 @@ function renderAppendixCanvas(entries, pageIndex, pageTotal, meta) {
     if (y > H - M - 120) break; // 溢出由分页逻辑处理
     draw(`原文第 ${entry.pageNo} 页`, "600 30px system-ui, sans-serif", "#2f62e4", 0, 44);
     for (const item of entry.items) {
-      const label = item.kind === "highlight" ? `[高亮] ${item.quote ? `“${item.quote}”` : ""}` : "[语音笔记]";
-      draw(label, "600 26px system-ui, sans-serif", "#3b4152", 20, 38);
-      draw(item.text || "（仅录音，无转写文字）", "26px system-ui, 'Microsoft YaHei', sans-serif", "#171a1f", 40, 40);
+      const tag =
+        item.kind === "highlight" ? (item.text ? "高亮笔记" : "高亮") : item.hasAudio ? "语音笔记" : "文字笔记";
+      const head = `[#${item.num}] [${tag}]`;
+      const quote = item.kind === "highlight" && item.quote ? `“${item.quote}”` : "";
+      draw(`${head} ${quote}`.trim(), "600 26px system-ui, 'Microsoft YaHei', sans-serif", "#3b4152", 20, 38);
+      if (item.kind !== "highlight" || item.text) {
+        draw(item.text || "（仅录音，无转写文字）", "26px system-ui, 'Microsoft YaHei', sans-serif", "#171a1f", 40, 40);
+      }
       if (item.hasAudio) draw("· 含语音录音（保留在应用内）", "22px system-ui, sans-serif", "#8a90a0", 40, 32);
     }
     y += 14;
@@ -145,7 +168,7 @@ function paginate(entries, perPageBudget = 2600) {
   return pages;
 }
 
-/** 收集全部有文字/录音的笔记条目（按页排序） */
+/** 收集全部有文字/录音的笔记条目（按页排序，带统一编号） */
 function collectNoteEntries() {
   const map = new Map();
   const push = (pageNo, item) => {
@@ -154,11 +177,24 @@ function collectNoteEntries() {
   };
   for (const n of annot.data.notes) {
     if (!n.text && !n.audioId) continue;
-    push(n.page, { kind: "note", text: n.text || "", hasAudio: !!n.audioId, note: n });
+    push(n.page, {
+      kind: "note",
+      num: annot.numberOf("note", n.id),
+      text: n.text || "",
+      hasAudio: !!n.audioId,
+      note: n,
+    });
   }
   for (const h of annot.data.highlights) {
     if (!h.text && !h.note && !h.audioId) continue;
-    push(h.page, { kind: "highlight", quote: h.text || "", text: h.note || "", hasAudio: !!h.audioId, note: h });
+    push(h.page, {
+      kind: "highlight",
+      num: annot.numberOf("hl", h.id),
+      quote: h.text || "",
+      text: h.note || "",
+      hasAudio: !!h.audioId,
+      note: h,
+    });
   }
   return [...map.entries()].sort((a, b) => a[0] - b[0]).map(([pageNo, items]) => ({ pageNo, items }));
 }
@@ -251,7 +287,7 @@ export async function saveAnnotatedCopy(bytes, baseName) {
           const c = toPt(first.x + first.w / 2, first.y);
           addStickyNote(out, p, {
             rect: [c.x - 6, c.y - 6, c.x + 6, c.y + 6],
-            title: `高亮 · 原文第 ${pageNo} 页`,
+            title: `笔记 [#${annot.numberOf("hl", h.id)}] · 高亮 · 原文第 ${pageNo} 页`,
             contents: (h.text ? `“${h.text}”\n` : "") + (h.note || ""),
             color: hexToRgb(h.color).map((v) => v / 255),
           });
@@ -282,7 +318,7 @@ export async function saveAnnotatedCopy(bytes, baseName) {
       if (n.text) {
         addStickyNote(out, p, {
           rect: [a.x - 7, a.y - 7, a.x + 7, a.y + 7],
-          title: `语音笔记 · 原文第 ${pageNo} 页`,
+          title: `笔记 [#${annot.numberOf("note", n.id)}] · 原文第 ${pageNo} 页`,
           contents: n.text,
           color: [47 / 255, 98 / 255, 228 / 255],
         });
@@ -310,7 +346,7 @@ export async function saveAnnotatedCopy(bytes, baseName) {
   }
 
   const bytes2 = await out.save();
-  const name = `${baseName.replace(/\.pdf$/i, "")}_批注副本.pdf`;
+  const name = `${sourceStem(baseName)}_批注.pdf`;
   download(new Blob([bytes2], { type: "application/pdf" }), name);
   const parts = ["原文件未改动"];
   if (counts.textNotes) parts.push(`${counts.textNotes} 条文字批注`);
@@ -320,13 +356,17 @@ export async function saveAnnotatedCopy(bytes, baseName) {
   return { ...counts, appendixPages, bytes: bytes2, name };
 }
 
-/** 导出 Markdown 笔记 */
+/** 导出 Markdown 笔记（编号与阅读器内锚点、旁注栏一致，可直接引用） */
 export function exportNotesMarkdown(baseName) {
   const { strokes, highlights, notes } = annot.data;
+  const docName = (baseName || annot.docName || "文档").replace(/\.pdf$/i, "");
   const lines = [];
-  lines.push(`# 《${baseName}》阅读笔记`);
+  lines.push(`# 《${docName}》阅读笔记`);
   lines.push("");
-  lines.push(`> 导出于 ${new Date().toLocaleString("zh-CN")} · 共 ${highlights.length} 条高亮、${notes.length} 条语音笔记、${strokes.length} 笔涂画`);
+  lines.push(
+    `> 导出于 ${new Date().toLocaleString("zh-CN")} · 共 ${highlights.length} 条高亮、${notes.length} 条笔记、${strokes.length} 笔涂画`
+  );
+  lines.push("> 编号 #1、#2… 与阅读器里的页面锚点、右侧旁注栏一一对应，可直接用来标注引用。");
   lines.push("> 「保存副本」会把笔记文字写入 PDF 标准批注与笔记附页；录音不写入 PDF，保留在应用内可回放。");
   lines.push("");
 
@@ -337,21 +377,39 @@ export function exportNotesMarkdown(baseName) {
     lines.push(`## 第 ${pg} 页`);
     lines.push("");
     for (const h of highlights.filter((x) => x.page === pg)) {
-      lines.push(`- **[高亮]** ${h.text ? `"${h.text}"` : "（区域高亮）"}`);
+      const num = annot.numberOf("hl", h.id);
+      lines.push(`- **[#${num}] 高亮** ${h.text ? `"${h.text}"` : "（区域高亮）"}`);
       if (h.note) lines.push(`  - 笔记：${h.note}`);
       if (h.audioId) lines.push(`  - 🎙 含语音录音`);
     }
     for (const n of notes.filter((x) => x.page === pg)) {
-      lines.push(`- **[语音笔记]** ${n.text || "（仅录音，无转写文字）"}`);
+      const num = annot.numberOf("note", n.id);
+      const tag = n.audioId ? "语音笔记" : "文字笔记";
+      lines.push(`- **[#${num}] ${tag}** ${n.text || "（仅录音，无转写文字）"}`);
     }
     const pageStrokes = strokes.filter((s) => s.page === pg);
     if (pageStrokes.length) {
-      lines.push(`- *[涂画]* ${pageStrokes.length} 笔（${pageStrokes.filter((s) => s.tool === "marker").length} 荧光 / ${pageStrokes.filter((s) => s.tool === "pen").length} 画笔）`);
+      lines.push(
+        `- *[涂画]* ${pageStrokes.length} 笔（${pageStrokes.filter((s) => s.tool === "marker").length} 荧光 / ${pageStrokes.filter((s) => s.tool === "pen").length} 画笔）`
+      );
     }
     lines.push("");
   }
   if (!pages.length) lines.push("（还没有任何批注）", "");
+
+  /* 引用清单：写论文时可以直接把这一节贴到参考文献/脚注里 */
+  const idx = annot.indexEntries();
+  if (idx.length) {
+    lines.push("---", "", "## 引用清单", "");
+    for (const e of idx) {
+      const src = e.quote ? `原文「${e.quote}」` : "（页内位置见阅读器锚点）";
+      const note = e.text ? `　笔记：${e.text}` : "";
+      lines.push(`- [#${e.num}] 《${docName}》第 ${e.page} 页，${src}${note}`);
+    }
+    lines.push("");
+  }
+
   const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
-  download(blob, `${baseName.replace(/\.pdf$/i, "")}_笔记.md`);
-  toast("笔记已导出为 Markdown", { type: "success" });
+  download(blob, `${sourceStem(baseName)}_笔记.md`);
+  toast("笔记已导出为 Markdown（含引用清单）", { type: "success" });
 }

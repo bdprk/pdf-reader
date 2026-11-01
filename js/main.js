@@ -3,7 +3,7 @@
 import { $, $$, el, docId, debounce, download, fmtBytes } from "./util.js";
 import { icon } from "./icons.js";
 import { viewer, onViewer } from "./viewer.js";
-import { annot } from "./annotate.js";
+import { annot, closeTextNoteEditor } from "./annotate.js";
 import { sidebar } from "./sidebar.js";
 import { search } from "./search.js";
 import { home } from "./home.js";
@@ -68,6 +68,7 @@ async function openDocument(bytes, name, size, lastModified, opts = {}) {
 
     app.id = id;
     app.name = name;
+    annot.docName = name;
     // pdf.js 会把 ArrayBuffer 转移给 worker 导致其失效，这里保存副本供导出使用
     app.bytes = bytes.slice(0);
     app.rec = rec;
@@ -91,7 +92,7 @@ async function openDocument(bytes, name, size, lastModified, opts = {}) {
     if (!annot.data.strokes.length && !annot.data.highlights.length && !annot.data.notes.length) {
       setTimeout(
         () =>
-          toast("小提示：在页面上按住右键约半秒即可直接画画；按 ? 查看全部快捷键", {
+          toast("小提示：按 M 直接打字写笔记；选中文字可高亮或加笔记", {
             duration: 5200,
           }),
         900
@@ -283,6 +284,7 @@ function bindToolbar() {
   $("#btn-fit-width").addEventListener("click", () => viewer.setZoom("width"));
   $("#btn-fit-page").addEventListener("click", () => viewer.setZoom("page"));
 
+  $("#btn-note-text")?.addEventListener("click", () => annot.startTextNote());
   $("#btn-voice").addEventListener("click", () => annot.startVoiceNote());
   $("#btn-bookmark").addEventListener("click", () => sidebar.toggleMark());
   $("#btn-sidebar").addEventListener("click", () => sidebar.toggle());
@@ -354,6 +356,12 @@ function bindToolbar() {
           icon: "eye",
           label: annot.visible ? "隐藏批注" : "显示批注",
           onClick: () => annot.setVisible(!annot.visible),
+        },
+        {
+          icon: "note",
+          label: "写文字笔记（打字）",
+          key: "M",
+          onClick: () => annot.startTextNote(),
         },
         {
           icon: "note",
@@ -444,6 +452,7 @@ function bindKeys() {
       search.closePanel();
       search.hideSelToolbar();
       search.closeHighlightPop();
+      closeTextNoteEditor();
       closeMenus();
       if ($("#shortcuts-overlay")) $("#shortcuts-overlay").remove();
       if (annot.tool !== "select") annot.setTool("select");
@@ -455,9 +464,9 @@ function bindKeys() {
       case "?":
         showShortcuts();
         break;
-      case "v":
-      case "V":
-        annot.startVoiceNote();
+      case "m":
+      case "M":
+        annot.startTextNote();
         break;
       case "b":
       case "B":

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>PDF 阅读器 · 论文阅读与批注</title>
-  <meta name="description" content="PDF 阅读器：专注论文阅读的 PDF 阅读器。右键长按即可画画批注，语音笔记随说随存，阅读位置自动恢复。所有数据只存本机。" />
+  <meta name="description" content="PDF 阅读器：专注论文阅读的 PDF 阅读器。右键长按即可画画批注，阅读位置自动恢复。所有数据只存本机。" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
@@ -80,6 +80,7 @@
       <div class="tb-group">
         <button id="btn-search" class="icon-btn" title="查找 (Ctrl+F)" data-icon="search"></button>
         <button id="btn-bookmark" class="icon-btn" title="添加书签 (B)" data-icon="bookmark"></button>
+        <button id="btn-note-text" class="icon-btn" title="文字笔记：直接打字 (M)" data-icon="note"></button>
         <button id="btn-voice" class="icon-btn" title="语音笔记 (V)" data-icon="mic"></button>
         <button id="btn-annot-toggle" class="icon-btn" title="批注工具盘" data-icon="pen"></button>
       </div>
@@ -114,6 +115,7 @@
         <div class="np2-head">
           <span class="np2-title">笔记旁注</span>
           <span id="notes-count" class="sp-count"></span>
+          <button id="notes-new" class="np2-new" type="button" title="写文字笔记 (M)">＋ 写笔记</button>
           <button id="notes-close" class="icon-btn sm" title="收起旁注栏" data-icon="x"></button>
         </div>
         <div class="np2-filter">
@@ -148,7 +150,7 @@
         <div class="sp-input-row">
           <div class="sp-input-wrap">
             <span data-icon="search" data-size="15" style="display:inline-flex;color:var(--text-tertiary)"></span>
-            <input id="search-input" type="text" placeholder="全文查找，也可语音输入…" autocomplete="off" />
+            <input id="search-input" type="text" placeholder="全文查找…" autocomplete="off" />
             <button id="search-mic" class="icon-btn sm" title="语音搜索" data-icon="mic"></button>
           </div>
           <span id="search-count" class="sp-count"></span>

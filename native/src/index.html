@@ -1,12 +1,10 @@
 <!DOCTYPE html>
 <html lang="zh-CN" data-theme="light">
 <head>
-<script>try{localStorage.setItem("__boot","booted "+new Date().toISOString())}catch(e){}</script>
-
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>PDF 阅读器 · 论文阅读与批注</title>
-  <meta name="description" content="PDF 阅读器：专注论文阅读的 PDF 阅读器。右键长按即可画画批注，语音笔记随说随存，阅读位置自动恢复。所有数据只存本机。" />
+  <meta name="description" content="PDF 阅读器：专注论文阅读的 PDF 阅读器。右键长按即可画画批注，阅读位置自动恢复。所有数据只存本机。" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
@@ -88,9 +86,9 @@
       <div class="tb-group">
         <button id="btn-search" class="icon-btn" title="查找 (Ctrl+F)" data-icon="search"></button>
         <button id="btn-bookmark" class="icon-btn" title="添加书签 (B)" data-icon="bookmark"></button>
-        <button id="btn-voice" class="icon-btn" title="语音笔记 (V)" data-icon="mic"></button>
+        <button id="btn-note-text" class="icon-btn" title="文字笔记：直接打字 (M)" data-icon="note"></button>
         <button id="btn-annot-toggle" class="icon-btn" title="批注工具盘" data-icon="pen"></button>
-        <button id="status-eraser" class="status-tool" type="button" aria-pressed="false" title="橡皮擦：擦除手绘批注"><span data-icon="eraser" aria-hidden="true"></span><span>橡皮</span></button>
+        <button id="status-eraser" class="status-tool" type="button" aria-pressed="false" title="橡皮擦：擦除画笔和文字高亮"><span data-icon="eraser" aria-hidden="true"></span><span>橡皮</span></button>
       </div>
       <span class="tb-sep"></span>
       <button id="btn-save-copy" class="btn primary sm" title="保存批注副本 (Ctrl+S)">保存副本</button>
@@ -129,6 +127,7 @@
         <div class="np2-head">
           <span class="np2-title">笔记旁注</span>
           <span id="notes-count" class="sp-count"></span>
+          <button id="notes-new" class="np2-new" type="button" title="写文字笔记 (M)">＋ 写笔记</button>
           <button id="notes-close" class="icon-btn sm" title="收起旁注栏" data-icon="x"></button>
         </div>
         <div class="np2-filter">
@@ -163,8 +162,7 @@
         <div class="sp-input-row">
           <div class="sp-input-wrap">
             <span data-icon="search" data-size="15" style="display:inline-flex;color:var(--text-tertiary)"></span>
-            <input id="search-input" type="text" placeholder="全文查找，也可语音输入…" autocomplete="off" />
-            <button id="search-mic" class="icon-btn sm" title="语音搜索" data-icon="mic"></button>
+            <input id="search-input" type="text" placeholder="全文查找…" autocomplete="off" />
           </div>
           <span id="search-count" class="sp-count"></span>
         </div>
@@ -204,6 +202,17 @@
       for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
       return u8;
     }
+    /* 原始字节可能以 ArrayBuffer / Uint8Array / 普通数组出现（取决于 IPC 通道），
+       统一收敛成 Uint8Array；旧后端的 base64 形态也保留兼容。 */
+    function toBytes(raw) {
+      if (raw instanceof Uint8Array) return raw;
+      if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+      if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+      if (Array.isArray(raw)) return new Uint8Array(raw);
+      if (raw && typeof raw.data_base64 === "string") return decodeBase64(raw.data_base64);
+      if (raw && raw.buffer instanceof ArrayBuffer) return new Uint8Array(raw.buffer);
+      throw new Error("无法解析 read_pdf 的返回值");
+    }
     window.desktop = {
       isDesktop: true,
       onOpenFile(cb) {
@@ -212,8 +221,11 @@
         } catch (_) { /* 监听失败时静默 */ }
       },
       async readPdf(filePath) {
-        const r = await api.core.invoke("read_pdf", { filePath });
-        return { name: r.name, size: r.size, lastModified: r.last_modified, data: decodeBase64(r.data_base64) };
+        // 元数据只是一次 stat，先拿到就能立刻显示标题/标签；
+        // 字节走原始 ArrayBuffer 直传，不再 base64（省 33% 内存和一次全量编解码）。
+        const meta = await api.core.invoke("pdf_meta", { filePath });
+        const raw = await api.core.invoke("read_pdf", { filePath });
+        return { name: meta.name, size: meta.size, lastModified: meta.last_modified, data: toBytes(raw) };
       },
     };
   })();
